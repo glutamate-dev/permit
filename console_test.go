@@ -296,3 +296,18 @@ func TestCommandEditing(t *testing.T) {
 		t.Fatal(c.notice)
 	}
 }
+
+func TestOmissionNotice(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"_permitOmitted":["Vpcs.State"]}`:                         "withheld",
+		`{"_permitTruncated":true}`:                                 "continuation",
+		`{"_permitOmitted":["Vpcs.State"],"_permitTruncated":true}`: "Partial result · values withheld",
+		`{"Vpcs":[]}`: "",
+	} {
+		c := newConsole("", "", scope{}, true, false)
+		c.finish(completion{data: []byte(data)})
+		if want == "" && c.notice != "" || !strings.Contains(c.notice, want) || len([]rune(c.notice)) > 52 {
+			t.Fatal(data, c.notice)
+		}
+	}
+}

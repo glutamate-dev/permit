@@ -43,8 +43,34 @@ func TestServiceBatches(t *testing.T) {
 	if err != nil || calls != 3 || checks != 4 || strings.Contains(string(result), "hidden") || !strings.Contains(string(result), `"unknown":["api01"]`) || !strings.Contains(string(result), `"_permitTruncated":true`) || strings.Count(string(result), "runningCount") != 22 {
 		t.Fatal(string(result), err, calls, checks)
 	}
+	if strings.Contains(string(result), "_permitOmitted") {
+		t.Fatal("unexpected omission", string(result))
+	}
 	names = []string{"--profile"}
 	if _, err = b.execute(args); err == nil || calls != 3 {
 		t.Fatal("unvalidated service reached CLI")
+	}
+}
+
+func TestServiceOmissions(t *testing.T) {
+	const arn = "arn:aws:ecs:eu-central-1:000000000000:service/demo/api"
+	arns := []string{arn}
+	b := broker{testScope, func(args ...string) ([]byte, error) {
+		switch args[1] {
+		case "list-services":
+			return json.Marshal(map[string]any{"serviceArns": arns})
+		case "describe-services":
+			return []byte(`{"services":[{"serviceName":"api","status":"hidden text","runningCount":0,"desiredCount":1,"pendingCount":0}]}`), nil
+		}
+		return demoRead(args...)
+	}}
+	args := strings.Fields("ecs service-status --cluster demo")
+	out, err := b.execute(args)
+	if err != nil || strings.Contains(string(out), "hidden") || !strings.Contains(string(out), `"_permitOmitted":["services.status"]`) {
+		t.Fatal(string(out), err)
+	}
+	arns = append(arns, "hidden text")
+	if out, err = b.execute(args); err == nil {
+		t.Fatal("incomplete service list accepted", string(out))
 	}
 }

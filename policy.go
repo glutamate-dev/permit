@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -127,7 +128,7 @@ func availableReads(cluster string, offline bool) map[string]operation {
 		reads[key] = op
 	}
 	if cluster != "" {
-		reads[summaryKey] = operation{iam: "ECS · Permit summary", options: "cluster", fields: "services.serviceName services.status services.runningCount services.desiredCount services.pendingCount unknown _permitTruncated"}
+		reads[summaryKey] = operation{iam: "ECS · Permit summary", options: "cluster", fields: "services.serviceName services.status services.runningCount services.desiredCount services.pendingCount unknown _permitTruncated _permitOmitted"}
 	}
 	return reads
 }
@@ -251,36 +252,44 @@ func (s scope) command(args []string) ([]string, error) {
 type fieldSet map[string]fieldSet
 
 // A leaf admits only metadata scalars, never an unexpected map or free text.
-func (f fieldSet) filter(v any) any {
+// Record the catalog path of each rejected value, never the value itself.
+func (f fieldSet) filter(v any, path string, omitted map[string]bool) any {
+	leaf := len(f) == 0
 	switch val := v.(type) {
+	case nil:
+		return nil
 	case []any:
 		result := make([]any, 0, len(val))
 		for _, item := range val {
-			if x := f.filter(item); x != nil {
+			if x := f.filter(item, path, omitted); x != nil {
 				result = append(result, x)
 			}
 		}
 		return result
 	case map[string]any:
-		if len(f) == 0 {
-			return nil
+		if leaf {
+			break
 		}
 		result := map[string]any{}
 		for k, sub := range f {
-			if x := sub.filter(val[k]); x != nil {
+			if x := sub.filter(val[k], strings.TrimPrefix(path+"."+k, "."), omitted); x != nil {
 				result[k] = x
 			}
 		}
 		return result
 	case string:
-		if len(f) == 0 && metadata.MatchString(val) {
+		if val == "" {
+			return nil
+		}
+		if leaf && metadata.MatchString(val) {
 			return val
 		}
 	case float64, bool:
-		if len(f) == 0 {
+		if leaf {
 			return val
 		}
 	}
+	omitted[path] = true
 	return nil
 }
 
@@ -299,7 +308,11 @@ func (op operation) project(data []byte) ([]byte, error) {
 			node = node[k]
 		}
 	}
-	result := fields.filter(raw).(map[string]any)
+	omitted := map[string]bool{}
+	result := fields.filter(raw, "", omitted).(map[string]any)
+	if len(omitted) > 0 {
+		result["_permitOmitted"] = slices.Sorted(maps.Keys(omitted))
+	}
 	for _, k := range []string{"NextToken", "nextToken", "ContinuationToken", "NextContinuationToken", "Marker", "NextMarker", "LastEvaluatedTableName", "IsTruncated", "HasMoreStreams", "NextPageToken", "nextPageToken"} {
 		if x := raw[k]; x != nil && x != "" && x != false {
 			result["_permitTruncated"] = true

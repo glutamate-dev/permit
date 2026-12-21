@@ -55,11 +55,13 @@ func TestAgentEnvironment(t *testing.T) {
 	t.Setenv("AWS_ENDPOINT_URL", "hidden")
 	t.Setenv("BOTO_CONFIG", "hidden")
 	t.Setenv("PATH", home)
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	for _, agent := range []string{"claude", "codex", "sh"} {
 		if err := os.WriteFile(filepath.Join(home, agent), []byte("fixture"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd, err := sessionCommand(agent, "check counts", "/private/tmp/permit-test", home, "demo", true)
+		cmd, err := sessionCommand(agent, "check counts", "/private/tmp/permit-test", home, t.TempDir(), "demo", true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,6 +236,8 @@ func TestAgentShimAndScopedHelp(t *testing.T) {
 	home := t.TempDir()
 	dir := t.TempDir()
 	t.Setenv("PATH", home)
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("AMAZON_SECRET_ACCESS_KEY", "hidden")
 	t.Setenv("PERMIT_MODE", "hidden")
 	t.Setenv("PERMIT_ECS_CLUSTER", "hidden")
@@ -241,7 +245,7 @@ func TestAgentShimAndScopedHelp(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, name), []byte("fixture"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd, err := sessionCommand(name, "", dir, home, "demo", true)
+		cmd, err := sessionCommand(name, "", dir, home, t.TempDir(), "demo", true)
 		if err != nil {
 			t.Fatal(err)
 		}

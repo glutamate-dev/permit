@@ -124,6 +124,22 @@ func TestBrokerAccountAndProjection(t *testing.T) {
 	}
 }
 
+func TestOmittedValuesAreMarked(t *testing.T) {
+	for _, test := range []struct{ op, raw, want string }{
+		{"cloudwatch describe-alarms", `{"MetricAlarms":[{"AlarmName":"hidden name","StateValue":"ALARM"},{"AlarmName":"hidden two"}]}`, `{"MetricAlarms":[{"StateValue":"ALARM"},{}],"_permitOmitted":["MetricAlarms.AlarmName"]}`},
+		{"sqs list-queues", `{"QueueUrls":["https://sqs/a","hidden queue"]}`, `{"QueueUrls":["https://sqs/a"],"_permitOmitted":["QueueUrls"]}`},
+		{"s3api list-buckets", `{"Buckets":[{"Name":{"hidden":"hidden"}}]}`, `{"Buckets":[{}],"_permitOmitted":["Buckets.Name"]}`},
+		{"ec2 describe-instances", `{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":"hidden"}]}]}`, `{"Reservations":[{"Instances":[{"InstanceId":"i-1"}]}],"_permitOmitted":["Reservations.Instances.State"]}`},
+		// Fields outside the catalog, and absent, null or empty ones, are not marked.
+		{"lambda list-functions", `{"Functions":[{"FunctionName":"api","Runtime":null,"LastModified":"","Description":"hidden text"}]}`, `{"Functions":[{"FunctionName":"api"}]}`},
+	} {
+		got, err := operations[test.op].project([]byte(test.raw))
+		if err != nil || string(got) != test.want {
+			t.Errorf("%s: %s %v", test.op, got, err)
+		}
+	}
+}
+
 func TestAllClustersOptIn(t *testing.T) {
 	s := testScope
 	s.Cluster = "*"

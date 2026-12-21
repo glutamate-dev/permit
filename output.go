@@ -64,8 +64,13 @@ func (p presentation) print(data []byte, w, warnings io.Writer) error {
 	if json.Unmarshal(data, &value) != nil {
 		return unavailable
 	}
-	if obj, ok := value.(map[string]any); ok && obj["_permitTruncated"] == true && (p.text || p.query != nil) {
-		fmt.Fprintln(warnings, "Permit: partial result (_permitTruncated). Some resources may be missing.")
+	if obj, ok := value.(map[string]any); ok && (p.text || p.query != nil) {
+		if obj["_permitTruncated"] == true {
+			fmt.Fprintln(warnings, "Permit: partial result (_permitTruncated). Some resources may be missing.")
+		}
+		if fields, ok := obj["_permitOmitted"].([]any); ok {
+			fmt.Fprintln(warnings, "Permit: values withheld by filtering (_permitOmitted):", strings.Trim(fmt.Sprint(fields), "[]"))
+		}
 	}
 	if p.query != nil {
 		v, err := p.query.Search(value)

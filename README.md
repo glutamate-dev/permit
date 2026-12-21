@@ -166,8 +166,10 @@ Respect agent approval prompts. No permissions are auto-approved by Permit.
   editor and `permit inspect` return JSON. Use the shell for queries and pipes.
 - Most reads return one API page by default. Where help lists `--max-items`,
   request 1–1000 paginator items. More pages can cost time and money.
-  `_permitTruncated` flags recognized continuation markers. Text and query
-  output also warn on stderr. Missing resources or fields never prove absence.
+  `_permitTruncated` flags recognized continuation markers. `_permitOmitted`
+  lists catalog fields where filtering withheld a value, such as an alarm
+  name containing spaces. It never includes the value. Text and query output
+  also warn on stderr. Missing resources or fields never prove absence.
 - `aws ecs list-services` is bounded to 100. The Permit extension
   `aws ecs service-status --cluster NAME` describes those services in
   batches of ten and reports missing counts under `unknown`.
@@ -191,8 +193,27 @@ disabled. Zsh uses macOS `sandbox-exec` with network access denied. Claude
 uses the same file restrictions and retains network access for the model.
 The sandbox does not turn an arbitrary AWS SDK into a mediated client.
 
+Claude and Zsh can write only to the launch directory, temporary directories,
+`~/Library/Caches`, `~/.cache`, `~/.npm` and `~/go/pkg`. Claude can also write
+its own state in `~/.claude` (or `CLAUDE_CONFIG_DIR`) and `~/.claude.json`.
+`/opt/homebrew`, `/usr/local` and the Permit binary stay read-only because
+the host runs code from them outside the sandbox. Launching apps, sending
+Apple events and creating launchd jobs are denied. Permit refuses to start in
+your home directory, its parents or those tool directories. As a result,
+these fail inside a session.
+
+- `brew install`, global tool installs and agent self-updates
+- Browser logins. Sign in to the agent before starting Permit
+- Writes to other repositories, and commits from a linked Git worktree whose
+  main repository is elsewhere
+- Rebuilding the Permit binary that started the session. Use `go build -o`
+
 Alternate binaries, copied credentials, other integrations, privileged
-helpers and hostile same-user processes remain risks. A private directory
+helpers and hostile same-user processes remain risks. A reachable Docker or
+Colima socket can bypass the file rules from Claude, which also has network
+access. Code left in the workspace, caches or `~/.claude` (including hooks and
+settings) can run in later sessions without a sandbox. Review changes there
+as you would any agent's output. A private directory
 in `/private/tmp` holds requests and filtered responses during the session.
 Abrupt termination can leave files behind. Activity records omit arguments
 and output and are neither durable nor tamper-resistant.
@@ -206,7 +227,9 @@ PERMIT_TEST_NATIVE=1 go test -race -count=1 -run TestNativeSandbox .
 
 This runs deterministic
 shell probes under the launchers' sandbox policies using synthetic files and
-the real proxy. It does not start a hosted conversation or call AWS.
+the real proxy. It also tries to change host code, swap protected directories
+and launch a background app or launchd job outside the sandbox. It does not
+start a hosted conversation or call AWS.
 
 See the [design](DESIGN.md), [roadmap](ROADMAP.md), [local observer](#inspect-a-session-locally)
 and the separate [container experiment](#container-experiment).

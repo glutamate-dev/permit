@@ -293,9 +293,10 @@ func (b broker) serviceStatus() ([]byte, error) {
 	var list struct {
 		ARNs      []string `json:"serviceArns"`
 		Truncated bool     `json:"_permitTruncated"`
+		Omitted   []string `json:"_permitOmitted"`
 	}
 	invalid := errors.New("unexpected ECS inventory response")
-	if json.Unmarshal(data, &list) != nil || list.ARNs == nil || len(list.ARNs) > 100 {
+	if json.Unmarshal(data, &list) != nil || list.ARNs == nil || len(list.ARNs) > 100 || len(list.Omitted) > 0 {
 		return nil, invalid
 	}
 	prefix := "arn:aws:ecs:" + b.Region + ":" + b.Account + ":service/"
@@ -320,16 +321,21 @@ func (b broker) serviceStatus() ([]byte, error) {
 	}
 	result := make([]counts, 0, len(names))
 	missing := []string{}
+	omitted := false
 	for batch := range slices.Chunk(names, 10) {
 		cmd := append([]string{"ecs", "describe-services", "--cluster", b.Cluster, "--services"}, batch...)
 		data, err = b.checkedRead(cmd)
 		if err != nil {
 			return nil, err
 		}
-		var page struct{ Services []counts }
+		var page struct {
+			Services []counts
+			Omitted  []string `json:"_permitOmitted"`
+		}
 		if json.Unmarshal(data, &page) != nil {
 			return nil, invalid
 		}
+		omitted = omitted || slices.Contains(page.Omitted, "services.status")
 		byName := map[string]counts{}
 		for _, v := range page.Services {
 			if !slices.Contains(batch, v.Name) || byName[v.Name].Name != "" {
@@ -346,7 +352,11 @@ func (b broker) serviceStatus() ([]byte, error) {
 			result = append(result, v)
 		}
 	}
-	return json.Marshal(map[string]any{"cluster": b.Cluster, "services": result, "unknown": missing, "_permitTruncated": list.Truncated})
+	summary := map[string]any{"cluster": b.Cluster, "services": result, "unknown": missing, "_permitTruncated": list.Truncated}
+	if omitted {
+		summary["_permitOmitted"] = []string{"services.status"}
+	}
+	return json.Marshal(summary)
 }
 
 func (s scope) actionName(args []string) string {

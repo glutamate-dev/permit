@@ -34,6 +34,31 @@ func TestLocalQueryAfterProjection(t *testing.T) {
 	}
 }
 
+func TestWarnAboutOmittedValues(t *testing.T) {
+	projected, err := operations["cloudwatch describe-alarms"].project([]byte(`{"MetricAlarms":[{"AlarmName":"private name","StateValue":"ALARM"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, options := range []string{"--query MetricAlarms[].StateValue", "--output text", ""} {
+		_, p, err := parseOutput(strings.Fields("cloudwatch describe-alarms " + options))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, warn bytes.Buffer
+		if err = p.print(projected, &out, &warn); err != nil || strings.Contains(out.String()+warn.String(), "private") {
+			t.Fatal(err, out.String(), warn.String())
+		}
+		// Plain JSON carries the marker itself.
+		where := warn.String()
+		if options == "" {
+			where = out.String()
+		}
+		if !strings.Contains(where, "_permitOmitted") || !strings.Contains(where, "MetricAlarms.AlarmName") {
+			t.Fatal(options, where)
+		}
+	}
+}
+
 func TestRefuseInvalidOutputOptions(t *testing.T) {
 	for _, extra := range []string{"--query", "--query=", "--query [", "--query @ --query @", "--output text --output=json", "--output yaml", "--query --debug", "--query file:///tmp/data"} {
 		if _, _, err := parseOutput(strings.Fields("ec2 describe-instances " + extra)); err == nil {

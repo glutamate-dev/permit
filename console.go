@@ -266,8 +266,15 @@ func (c *console) finish(r completion) {
 		c.scroll = 0
 		c.page = result
 		c.offset = 0
-		if bytes.Contains(r.data, []byte(`"_permitTruncated":true`)) {
+		truncated := bytes.Contains(r.data, []byte(`"_permitTruncated":true`))
+		omitted := bytes.Contains(r.data, []byte(`"_permitOmitted":[`))
+		switch {
+		case truncated && omitted:
+			c.notice = "Partial result · values withheld, see JSON"
+		case truncated:
 			c.notice = "Partial result · AWS returned a continuation marker"
+		case omitted:
+			c.notice = "Values withheld by filtering, see JSON"
 		}
 	}
 }
