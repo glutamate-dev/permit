@@ -11,7 +11,7 @@ import (
 )
 
 func TestLive(t *testing.T) {
-	s := scope{"test", "000000000000", "eu-central-1", "demo", "api"}
+	s := scope{Profile: "test", Account: "000000000000", Region: "eu-central-1", Cluster: "demo", Service: "api"}
 	var calls []string
 	read := func(args ...string) ([]byte, error) {
 		cmd := strings.Join(args, " ")

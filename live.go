@@ -20,19 +20,24 @@ import (
 const mount = "/run/permit"
 const ecsPrefix = "AmazonEC2ContainerServiceV20141113."
 
-type scope struct{ Profile, Account, Region, Cluster, Service string }
+type scope struct {
+	Profile, Account, Region, Cluster, Service string
+	RoleID                                     string `json:",omitempty"` // Local broker only. Stable across assumed-role sessions.
+}
+
+var (
+	profileName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$`)
+	accountID   = regexp.MustCompile(`^[0-9]{12}$`)
+	regionName  = regexp.MustCompile(`^[a-z]+-[a-z]+-[0-9]+$`)
+)
 
 func (s scope) validate() error {
-	for _, v := range []struct{ value, pattern string }{
-		{s.Profile, "^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$"},
-		{s.Account, "^[0-9]{12}$"},
-		{s.Region, "^[a-z]+-[a-z]+-[0-9]+$"},
-		{s.Cluster, "^([a-zA-Z0-9_][a-zA-Z0-9_-]{0,254})?$"},
-		{s.Service, "^([a-zA-Z0-9_][a-zA-Z0-9_-]{0,254})?$"},
-	} {
-		if !regexp.MustCompile(v.pattern).MatchString(v.value) {
-			return errors.New("live mode requires --profile, --account and --region and valid optional ECS names")
-		}
+	if s.RoleID != "" {
+		return errors.New("role pinning requires the local broker")
+	}
+	if !profileName.MatchString(s.Profile) || !accountID.MatchString(s.Account) || !regionName.MatchString(s.Region) ||
+		s.Cluster != "" && !simpleID.MatchString(s.Cluster) || s.Service != "" && !simpleID.MatchString(s.Service) {
+		return errors.New("live mode requires --profile, --account and --region and valid optional ECS names")
 	}
 	if s.Service != "" && s.Cluster == "" {
 		return errors.New("--service requires --cluster")

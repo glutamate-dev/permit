@@ -4,7 +4,17 @@ Updated 2026-12-21. The milestones below are a proposed sequence, not
 released versions. See [DESIGN.md](DESIGN.md) for product decisions and
 release gates and [README.md](README.md) for what works now.
 
-## Next session · 0.1 Observe
+## Current priority · AWS program proxy and sandbox
+
+Use the ordinary `aws` command from Claude Code, Codex or a shell. Keep
+the credentialed host CLI separate from sandboxed clients. The terminal
+console, setup, role pinning and policy template are described in the
+[local guide](README.md#local-aws-reads-on-macos). A production rollout
+still needs review of actual IAM grants, alternate credential sources,
+agent network access and real hosted sessions. Preserve offline denial
+tests for each new action and output field.
+
+## Observer work
 
 Start with the question "What did my agents do while I was away?"
 A developer should get an answer from existing sessions before granting
@@ -50,15 +60,16 @@ adding credential management to validate this.
 | 0.5 Understand | Cost estimates, recovery checks, policy recommendations | Show assumptions and unknowns. Measure unnecessary prompts and overrides. |
 
 The broader goal is safe delegation across cloud infrastructure, Kubernetes,
-databases and external services. AWS comes first. MCP may be a useful
-interface, but ordinary shell and SDK calls must be considered independently.
+databases and external services. AWS comes first. Prioritize program proxies
+and sandbox enforcement. SDK calls require separate coverage.
 
 ## Prior evidence
 
 The native `permit local` experiment works independently of the observer
 and Docker. Offline checks on macOS covered Claude and Codex version launches,
-a synthetic ECS request from the Codex sandbox, Claude MCP tool discovery,
-synthetic service counts, command denials and a fake host CLI. The metadata catalog and per-checkout settings are described in
+a synthetic ECS request from the Codex sandbox, Claude and Zsh sandbox probes,
+synthetic service counts, command denials and a fake host CLI. The metadata
+catalog and per-checkout settings are described in
 [README.md](README.md#local-aws-reads-on-macos). A hosted agent conversation,
 live role permissions, general SDK enforcement and tamper-resistant audit
 remain unverified for this path.

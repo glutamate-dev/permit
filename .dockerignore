@@ -8,4 +8,9 @@
 !local.go
 !broker.go
 !policy.go
-!mcp.go
+!go.sum
+!workspace.go
+!console.go
+!view.go
+!output.go
+!awsconfig.go

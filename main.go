@@ -21,7 +21,7 @@ import (
 const image = "permit-local:dev"
 const target = "AmazonEC2ContainerServiceV20141113.DescribeServices"
 const demo = `{"services":[{"clusterArn":"cluster/demo","serviceName":"api","status":"ACTIVE","desiredCount":4,"runningCount":1,"pendingCount":3,"deployments":[{"status":"PRIMARY","runningCount":0,"rolloutState":"FAILED"}]}]}`
-const usage = localUsage + "\n" + observeUsage + `
+const usage = consoleUsage + "\n" + localUsage + "\n" + observeUsage + `
 permit run [--online] [--snapshot FILE] claude|codex|sh [args...]
 permit run [--online] --profile NAME --account ID --region REGION [--cluster NAME [--service NAME]] claude|codex|sh [args...]
 permit shell-init [--online] [same AWS flags]
@@ -132,12 +132,21 @@ func containerArgs(online, tty bool, args []string) ([]string, error) {
 }
 
 func run(args []string) error {
-	if len(args) == 0 || args[0] == "--help" {
+	if len(args) == 0 && interactive() && clientDir() == "" {
+		args = []string{"console"}
+	}
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Println(usage)
 		return nil
 	}
-	if args[0] == "_mcp" {
-		return serveMCP(args[1:], os.Stdin, os.Stdout)
+	switch args[0] {
+	case "setup", "console", "inspect", "doctor":
+		return workspaceCommand(args, os.Stdout)
+	case "policy":
+		if len(args) != 3 || args[1] != "--region" {
+			return errors.New("usage: permit policy --region NAME")
+		}
+		return writePolicy(os.Stdout, args[2])
 	}
 	if args[0] == "local" {
 		return local(args[1:])

@@ -11,7 +11,7 @@ import (
 var testScope = scope{Profile: "test", Account: "000000000000", Region: "eu-central-1", Cluster: "demo"}
 
 func TestCatalog(t *testing.T) {
-	if len(operations) != 52 {
+	if len(operations) != 72 {
 		t.Fatal("review operations and update expected count")
 	}
 	for key, op := range operations {
@@ -21,6 +21,8 @@ func TestCatalog(t *testing.T) {
 				k := strings.TrimSuffix(spec, "?")
 				v := "example"
 				switch k {
+				case "max-items":
+					v = "100"
 				case "cluster", "clusters":
 					v = "demo"
 				case "desired-status":
@@ -118,6 +120,63 @@ func TestBrokerAccountAndProjection(t *testing.T) {
 		data, err := operations[test.op].project([]byte(test.raw))
 		if err != nil || !json.Valid(data) || strings.Contains(string(data), "secret") || !strings.Contains(string(data), test.want) {
 			t.Fatalf("%s: %s %v", test.op, data, err)
+		}
+	}
+}
+
+func TestAllClustersOptIn(t *testing.T) {
+	s := testScope
+	s.Cluster = "*"
+	if s.validateLocal() != nil || s.validate() == nil {
+		t.Fatal("wildcard should be local only")
+	}
+	for _, line := range []string{
+		"ecs describe-tasks --cluster demo --tasks arn:aws:ecs:eu-central-1:000000000000:task/other/123",
+		"ecs service-status --cluster *", "ecs list-services --cluster *", "ecs describe-clusters --clusters file://test",
+		"ecs service-status --cluster --debug", "ecs list-tasks --cluster other --cluster demo"} {
+		if _, err := s.authorize(strings.Fields(line)); !errors.Is(err, errDenied) {
+			t.Fatal(line)
+		}
+	}
+	for _, line := range []string{"ecs list-services --cluster other", "ecs describe-clusters --clusters other", "ecs describe-tasks --cluster other --tasks arn:aws:ecs:eu-central-1:000000000000:task/other/123"} {
+		if _, err := s.authorize(strings.Fields(line)); err != nil {
+			t.Fatal(line, err)
+		}
+	}
+	b := broker{s, demoRead}
+	if _, err := b.execute(strings.Fields("ecs service-status --cluster demo")); err != nil || b.Cluster != "*" {
+		t.Fatal(err)
+	}
+}
+
+func TestPaginationAndGlobalOptions(t *testing.T) {
+	for _, line := range []string{
+		"--profile other ec2 describe-vpcs", "--region", "--output json", "--region eu-central-1 ec2 describe-vpcs --region eu-central-1",
+		"--no-cli-pager sts get-caller-identity --no-cli-pager", "--region us-east-1 ec2 describe-vpcs",
+		"ecs list-services --cluster demo --max-items 101", "sts get-caller-identity --max-items 1",
+		"ec2 describe-instances --starting-token abc", "eks list-clusters --page-size 1",
+	} {
+		if _, err := testScope.authorize(strings.Fields(line)); err == nil {
+			t.Fatal(line)
+		}
+	}
+	for _, n := range []string{"0", "-1", "1.5", "01", "+1", "1001", "--debug", "file://test"} {
+		if _, err := testScope.authorize([]string{"eks", "list-clusters", "--max-items", n}); err == nil {
+			t.Fatal(n)
+		}
+	}
+	got, err := testScope.command(strings.Fields("--region eu-central-1 --output json --no-cli-pager eks list-clusters --max-items 1000"))
+	if err != nil || strings.Join(got, " ") != "eks list-clusters --max-items 1000" {
+		t.Fatal(got, err)
+	}
+	for _, tc := range []struct{ key, body string }{
+		{"eks describe-cluster", `{"cluster":{"name":"prod","endpoint":"hidden","certificateAuthority":{"data":"hidden"},"roleArn":"hidden","tags":{"Name":"hidden"}}}`},
+		{"cloudformation list-stacks", `{"StackSummaries":[{"StackName":"prod","TemplateDescription":"hidden","StackStatusReason":"hidden"}],"NextToken":"hidden"}`},
+		{"ec2 describe-network-interfaces", `{"NetworkInterfaces":[{"NetworkInterfaceId":"eni-abc","Description":"hidden","PrivateIpAddress":"hidden"}]}`},
+	} {
+		out, err := operations[tc.key].project([]byte(tc.body))
+		if err != nil || strings.Contains(string(out), "hidden") {
+			t.Fatal(tc.key, err, string(out))
 		}
 	}
 }

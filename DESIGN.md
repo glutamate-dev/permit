@@ -58,8 +58,11 @@ submit feedback. No automatic uploads of transcripts.
 ## Evidence and remaining work
 
 The native macOS experiment in [README.md](README.md#local-aws-reads-on-macos)
-adds a per-session broker for selected AWS metadata. Only commands submitted
-to that broker receive its operation, argument, account and output checks.
+puts an `aws` program proxy on PATH inside each agent sandbox. Keep
+the interface familiar when agents already know the command. Validate
+operations, arguments, account, optional role ID and response fields in
+a separate broker. Query expressions run in the client on projected JSON.
+Only commands submitted to the broker receive these checks.
 The host still trusts the installed CLI and named profile. Local session files
 and terminal messages provide no independent audit or same-user isolation.
 

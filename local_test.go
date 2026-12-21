@@ -67,7 +67,7 @@ func TestAgentEnvironment(t *testing.T) {
 			t.Fatal("inherited AWS settings")
 		}
 		argv := strings.Join(cmd.Args, " ")
-		if !strings.Contains(argv, filepath.Join(home, ".aws")) || !strings.Contains(argv, settingsDir(home)) || agent == "codex" && !strings.Contains(argv, "/private/tmp/permit-test/permit aws help") || agent == "claude" && (!strings.Contains(argv, "--mcp-config") || strings.Contains(argv, "/permit aws") || strings.Contains(argv, "--allowedTools")) {
+		if !strings.Contains(argv, filepath.Join(home, ".aws")) || !strings.Contains(argv, settingsDir(home)) || agent != "sh" && (!strings.Contains(argv, "/private/tmp/permit-test/aws") || strings.Contains(argv, "--mcp-config") || strings.Contains(argv, "--allowedTools")) {
 			t.Fatal(argv)
 		}
 	}
@@ -90,6 +90,7 @@ test "$AWS_CLI_AUTO_PROMPT" = off
 case "$*" in
  "--profile test --region eu-central-1 --no-cli-pager --no-paginate --output json --color off sts get-caller-identity") echo '{"Account":"000000000000"}';;
  "--profile test --region eu-central-1 --no-cli-pager --output json --color off ecs list-services --cluster demo --page-size 100 --max-items 100") echo '{"serviceArns":[],"nextToken":"hidden"}';;
+ "--profile test --region eu-central-1 --no-cli-pager --output json --color off eks list-clusters --max-items 200") echo '{"clusters":["primary"],"NextToken":"hidden"}';;
  *) echo "hidden" >&2; exit 1;;
 esac
 `
@@ -103,6 +104,9 @@ esac
 	b := broker{testScope, testScope.hostReader(context.Background(), home, path)}
 	out, err := b.execute(strings.Fields("ecs list-services --cluster demo"))
 	if err != nil || strings.Contains(string(out), "hidden") || !strings.Contains(string(out), "_permitTruncated") {
+		t.Fatal(string(out), err)
+	}
+	if out, err = b.execute(strings.Fields("eks list-clusters --max-items 200")); err != nil || !strings.Contains(string(out), "primary") || strings.Contains(string(out), "hidden") {
 		t.Fatal(string(out), err)
 	}
 	if out, err = b.execute(strings.Fields("ec2 describe-instances")); err == nil || out != nil || strings.Contains(err.Error(), "hidden") {
@@ -181,5 +185,88 @@ func TestMalformedAndStaleRequests(t *testing.T) {
 		if err = os.Remove(file + ".reply"); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestRolePinChecksEveryRead(t *testing.T) {
+	s := testScope
+	s.RoleID = "AROA12345678901234567"
+	id := identity{Account: s.Account, Arn: "arn:aws:sts::" + s.Account + ":assumed-role/Diagnostics/session1", UserId: s.RoleID + ":session1"}
+	calls := 0
+	b := broker{s, func(args ...string) ([]byte, error) {
+		if args[0] == "sts" {
+			return json.Marshal(id)
+		}
+		calls++
+		return demoRead(args...)
+	}}
+	check := func(want bool) {
+		t.Helper()
+		before := calls
+		result, err := b.execute([]string{"ecs", "list-clusters"})
+		if want && (err != nil || calls != before+1) || !want && (err == nil || calls != before || result != nil) {
+			t.Fatalf("calls=%d result=%s error=%v", calls, result, err)
+		}
+	}
+	check(true)
+	id.UserId = s.RoleID + ":session2"
+	id.Arn = strings.ReplaceAll(id.Arn, "session1", "session2")
+	check(true)
+	data, err := b.execute([]string{"sts", "get-caller-identity"})
+	if err != nil || string(data) != `{"Account":"000000000000"}` {
+		t.Fatal(string(data), err)
+	}
+	id.UserId = "AROA12345678901234568:session2"
+	check(false)
+	id.UserId = s.RoleID + ":different"
+	check(false)
+	id.UserId = s.RoleID + ":session2"
+	id.Arn = "arn:aws:iam::" + s.Account + ":user/alice"
+	check(false)
+	id.Arn = ""
+	id.UserId = ""
+	check(false)
+	b.RoleID = ""
+	check(true)
+}
+
+func TestAgentShimAndScopedHelp(t *testing.T) {
+	home := t.TempDir()
+	dir := t.TempDir()
+	t.Setenv("PATH", home)
+	t.Setenv("AMAZON_SECRET_ACCESS_KEY", "hidden")
+	t.Setenv("PERMIT_MODE", "hidden")
+	t.Setenv("PERMIT_ECS_CLUSTER", "hidden")
+	for _, name := range []string{"codex", "claude", "sh"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte("fixture"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		cmd, err := sessionCommand(name, "", dir, home, "demo", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(cmd.Env, " "), "hidden") || !slices.Contains(cmd.Env, "PATH="+dir+":"+home) || !slices.Contains(cmd.Env, "PERMIT_SESSION="+dir) || !slices.Contains(cmd.Env, "PERMIT_MODE=demo") {
+			t.Fatal("incorrect session environment", name)
+		}
+		if name != "sh" && !strings.Contains(strings.Join(cmd.Args, " "), dir+"/aws") {
+			t.Fatal("missing explicit AWS shim", name)
+		}
+	}
+	t.Setenv("PERMIT_SESSION", dir)
+	t.Setenv("PERMIT_MODE", "demo")
+	t.Setenv("PERMIT_ECS_CLUSTER", "demo")
+	var out bytes.Buffer
+	if err := client(dir, []string{"help"}, &out); err != nil || !strings.Contains(out.String(), "ecs service-status") || strings.Contains(out.String(), "ec2") || strings.Contains(out.String(), "--max-items") {
+		t.Fatal(out.String(), err)
+	}
+	t.Setenv("PERMIT_MODE", "live")
+	t.Setenv("PERMIT_ECS_CLUSTER", "")
+	out.Reset()
+	if err := client(dir, []string{"ecs", "help"}, &out); err != nil || strings.Contains(out.String(), "--cluster") || !strings.Contains(out.String(), "list-clusters") {
+		t.Fatal(err, out.String())
+	}
+	out.Reset()
+	if err := client(dir, []string{"eks", "describe-cluster", "help"}, &out); err != nil || !strings.Contains(out.String(), "cluster.status") {
+		t.Fatal(err, out.String())
 	}
 }

@@ -24,35 +24,74 @@ type broker struct {
 	read reader
 }
 
-func (b broker) execute(args []string) ([]byte, error) {
-	if b.Cluster != "" && slices.Equal(args, []string{"ecs", "service-status", "--cluster", b.Cluster}) {
-		return b.serviceStatus()
+func (s scope) authorize(args []string) ([]string, error) {
+	if len(args) == 4 && args[0] == "ecs" && args[1] == "service-status" && args[2] == "--cluster" {
+		cluster, ok := s.value("cluster", args[3])
+		if !ok {
+			return nil, errDenied
+		}
+		return []string{"ecs", "service-status", "--cluster", cluster}, nil
 	}
-	cmd, err := b.command(args)
+	return s.command(args)
+}
+
+func (b broker) execute(args []string) ([]byte, error) {
+	cmd, err := b.authorize(args)
 	if err != nil {
 		return nil, err
+	}
+	if cmd[0] == "ecs" && cmd[1] == "service-status" {
+		b.Cluster = cmd[3]
+		return b.serviceStatus()
 	}
 	return b.checkedRead(cmd)
 }
 
-// cmd must be constructed by the broker after validation.
-func (b broker) checkedRead(cmd []string) ([]byte, error) {
-	if err := b.validate(); err != nil {
-		return nil, err
+var roleIDPattern = regexp.MustCompile(`^AROA[A-Z0-9]{12,60}$`)
+var roleNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_+=,.@-]{1,64}$`)
+
+type verifiedRole struct{ id, name string }
+
+// Keep the role session name and the full ARN on the host. A role ID
+// survives session refresh, but changes when a role is deleted and recreated.
+func (b broker) verifyIdentity() (verifiedRole, error) {
+	if err := b.validateLocal(); err != nil {
+		return verifiedRole{}, err
 	}
 	data, err := b.read("sts", "get-caller-identity")
 	if err != nil {
-		return nil, err
+		return verifiedRole{}, err
 	}
 	var id identity
 	if json.Unmarshal(data, &id) != nil || id.Account != b.Account {
-		return nil, errors.New("Permit stopped: unexpected AWS account or invalid STS response")
+		return verifiedRole{}, errors.New("Permit stopped: unexpected AWS account or invalid STS response")
 	}
-	if cmd[0] != "sts" {
-		data, err = b.read(cmd...)
-		if err != nil {
-			return nil, err
+	var role verifiedRole
+	if resource, ok := strings.CutPrefix(id.Arn, "arn:aws:sts::"+b.Account+":assumed-role/"); ok {
+		name, session, _ := strings.Cut(resource, "/")
+		unique, suffix, _ := strings.Cut(id.UserId, ":")
+		if !roleIDPattern.MatchString(unique) || !roleNamePattern.MatchString(name) || session == "" || suffix != session {
+			return role, errors.New("Permit stopped: invalid assumed-role response")
 		}
+		role = verifiedRole{unique, name}
+	}
+	if b.RoleID != "" && b.RoleID != role.id {
+		return verifiedRole{}, errors.New("Permit stopped: unexpected AWS role. Check the profile outside Permit")
+	}
+	return role, nil
+}
+
+// cmd must be constructed by the broker after validation.
+func (b broker) checkedRead(cmd []string) ([]byte, error) {
+	if _, err := b.verifyIdentity(); err != nil {
+		return nil, err
+	}
+	if cmd[0] == "sts" {
+		return json.Marshal(map[string]string{"Account": b.Account})
+	}
+	data, err := b.read(cmd...)
+	if err != nil {
+		return nil, err
 	}
 	return operations[cmd[0]+" "+cmd[1]].project(data)
 }
@@ -73,16 +112,18 @@ func (s scope) hostReader(ctx context.Context, home, cli string) reader {
 		c, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		fixed := []string{"--profile", s.Profile, "--region", s.Region, "--no-cli-pager", "--no-paginate", "--output", "json", "--color", "off"}
+		if slices.Contains(args, "--max-items") || args[0] == "ecs" && args[1] == "list-services" {
+			// Only validated, bounded counts on catalogued single-result paginators.
+			fixed = slices.DeleteFunc(fixed, func(arg string) bool { return arg == "--no-paginate" })
+		}
 		if args[0] == "ecs" && args[1] == "list-services" {
 			// ECS defaults to ten names. Bound automatic pagination and keep
 			// continuation tokens out of client input and output.
-			fixed = slices.DeleteFunc(fixed, func(arg string) bool { return arg == "--no-paginate" })
 			args = append(args, "--page-size", "100", "--max-items", "100")
 		}
 		cmd := exec.CommandContext(c, cli, append(fixed, args...)...)
 		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-			"AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true", "AWS_CLI_AUTO_PROMPT=off", "AWS_EC2_METADATA_DISABLED=true", "AWS_MAX_ATTEMPTS=2", "AWS_PAGER=", "LC_ALL=en_US.UTF-8"}
+		cmd.Env = hostEnv(home)
 		var out limitedOutput
 		cmd.Stdout = &out
 		cmd.WaitDelay = time.Second
@@ -168,16 +209,13 @@ func (b broker) process(dir *os.Root, name string, log io.Writer) {
 		} else {
 			res = reply{Data: data}
 		}
-		action := "unknown"
-		if len(req.Args) >= 2 {
-			key := req.Args[0] + " " + req.Args[1]
-			if _, ok := operations[key]; ok || key == "ecs service-status" {
-				action = key
-			}
-		}
+		action := b.actionName(req.Args)
 		status := "ok"
 		if err != nil {
-			status = "denied or failed"
+			status = "failed"
+			if errors.Is(err, errDenied) {
+				status = "denied"
+			}
 		}
 		fmt.Fprintf(log, "Permit %s %s · %s\n", time.Now().UTC().Format(time.RFC3339), action, status)
 	}
@@ -190,16 +228,17 @@ func (b broker) process(dir *os.Root, name string, log io.Writer) {
 }
 
 func client(dir string, args []string, w io.Writer) error {
-	if len(args) == 0 || len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
-		fmt.Fprintln(w, "Permit metadata reads · JSON only · one value per option · first page only")
-		fmt.Fprintln(w, catalog())
-		fmt.Fprintln(w, "Permit summary · ecs service-status --cluster VALUE (up to 100 services)")
-		return nil
+	if len(args) == 0 || len(args) <= 3 && (args[len(args)-1] == "help" || args[len(args)-1] == "--help") {
+		return clientHelp(dir, args, w)
 	}
 	if !filepath.IsAbs(dir) {
 		return unavailable
 	}
-	data, err := json.Marshal(request{args, time.Now()})
+	cmd, format, err := parseOutput(args)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(request{cmd, time.Now()})
 	if err != nil || len(data) > 8192 {
 		return errDenied
 	}
@@ -239,12 +278,7 @@ func client(dir string, args []string, w io.Writer) error {
 		if res.Error != "" {
 			return errors.New(res.Error)
 		}
-		var buf bytes.Buffer
-		if json.Indent(&buf, res.Data, "", "  ") != nil {
-			return unavailable
-		}
-		_, err = fmt.Fprintln(w, buf.String())
-		return err
+		return format.print(res.Data, w, os.Stderr)
 	}
 	return unavailable
 }
@@ -313,4 +347,54 @@ func (b broker) serviceStatus() ([]byte, error) {
 		}
 	}
 	return json.Marshal(map[string]any{"cluster": b.Cluster, "services": result, "unknown": missing, "_permitTruncated": list.Truncated})
+}
+
+func (s scope) actionName(args []string) string {
+	if cmd, err := s.authorize(args); err == nil {
+		args = cmd
+	}
+	if len(args) >= 2 {
+		key := args[0] + " " + args[1]
+		if _, ok := operations[key]; ok || key == "ecs service-status" {
+			return key
+		}
+	}
+	return "unknown"
+}
+
+func clientHelp(dir string, args []string, w io.Writer) error {
+	// These environment hints only affect help. Clean shells get the full catalog.
+	cluster, offline := "*", false
+	if dir != "" && os.Getenv("PERMIT_SESSION") == dir {
+		cluster = os.Getenv("PERMIT_ECS_CLUSTER")
+		offline = os.Getenv("PERMIT_MODE") == "demo"
+	}
+	reads := availableReads(cluster, offline)
+	if len(args) == 3 {
+		key := args[0] + " " + args[1]
+		op, ok := reads[key]
+		if !ok {
+			return errDenied
+		}
+		fmt.Fprintln(w, "aws "+syntax(key, op)+"\nSelected fields · "+op.fields)
+		return nil
+	}
+	var lines []string
+	for key, op := range reads {
+		if len(args) < 2 || strings.HasPrefix(key, args[0]+" ") {
+			lines = append(lines, syntax(key, op))
+		}
+	}
+	if len(lines) == 0 {
+		return errDenied
+	}
+	slices.Sort(lines)
+	if offline {
+		fmt.Fprintln(w, "Permit demo · synthetic data only · demo/api")
+	} else {
+		fmt.Fprintln(w, "Permit metadata reads · one value per option · first page by default · --max-items 1..1000 where shown")
+	}
+	fmt.Fprintln(w, "Local formatting · --query EXPRESSION · --output json|text · applied after filtering")
+	fmt.Fprintln(w, strings.Join(lines, "\n"))
+	return nil
 }
