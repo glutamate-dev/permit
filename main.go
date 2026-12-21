@@ -21,8 +21,10 @@ import (
 const image = "permit-local:dev"
 const target = "AmazonEC2ContainerServiceV20141113.DescribeServices"
 const demo = `{"services":[{"clusterArn":"cluster/demo","serviceName":"api","status":"ACTIVE","desiredCount":4,"runningCount":1,"pendingCount":3,"deployments":[{"status":"PRIMARY","runningCount":0,"rolloutState":"FAILED"}]}]}`
-const usage = `permit run [--online] [--snapshot FILE] claude|codex|sh [args...]
-permit shell-init [--online]
+const usage = `permit observe SESSION.jsonl [...]
+permit run [--online] [--snapshot FILE] claude|codex|sh [args...]
+permit run [--online] --profile NAME --account ID --region REGION [--cluster NAME [--service NAME]] claude|codex|sh [args...]
+permit shell-init [--online] [same AWS flags]
 Default is offline with a demo snapshot. --online allows unrestricted container networking.`
 
 type deployment struct {
@@ -81,30 +83,43 @@ func (s snapshot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func inside(args []string) error {
 	var s snapshot
-	if len(args) == 0 || json.Unmarshal([]byte(os.Getenv("PERMIT_VIEW")), &s) != nil {
-		return errors.New("missing command or snapshot")
+	var handler http.Handler
+	region := "eu-central-1"
+	if len(args) == 0 {
+		return errors.New("missing command")
+	}
+	if os.Getenv("PERMIT_LIVE") == "1" {
+		var v inventory
+		data, err := os.ReadFile(mount + "/view")
+		if err != nil || json.Unmarshal(data, &v) != nil {
+			return errors.New("missing live inventory")
+		}
+		region = v.Region
+		handler = liveHandler{mount}
+		fmt.Fprintln(os.Stderr, "Read-only inventory refreshed every minute. Try aws ecs list-clusters")
+	} else {
+		if json.Unmarshal([]byte(os.Getenv("PERMIT_VIEW")), &s) != nil {
+			return errors.New("missing snapshot")
+		}
+		handler = s
+		fmt.Fprintf(os.Stderr, "Snapshot only. Try aws ecs describe-services --cluster %s --services %s\n", s.Cluster, s.Service.Name)
 	}
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	server := http.Server{Handler: s, ReadTimeout: 5 * time.Second}
+	server := http.Server{Handler: handler, ReadTimeout: 5 * time.Second}
 	go server.Serve(l)
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "AWS_ENDPOINT_URL=http://"+l.Addr().String(), "AWS_DEFAULT_REGION=eu-central-1", "AWS_ACCESS_KEY_ID=fixture", "AWS_SECRET_ACCESS_KEY=fixture", "AWS_EC2_METADATA_DISABLED=true", "AWS_PAGER=")
-	fmt.Fprintf(os.Stderr, "Snapshot only. Try aws ecs describe-services --cluster %s --services %s\n", s.Cluster, s.Service.Name)
+	cmd.Env = append(os.Environ(), "AWS_ENDPOINT_URL=http://"+l.Addr().String(), "AWS_DEFAULT_REGION="+region, "AWS_ACCESS_KEY_ID=fixture", "AWS_SECRET_ACCESS_KEY=fixture", "AWS_EC2_METADATA_DISABLED=true", "AWS_PAGER=")
 	return cmd.Run()
 }
 
-func containerArgs(s snapshot, online, tty bool, args []string) ([]string, error) {
+func containerArgs(online, tty bool, args []string) ([]string, error) {
 	if len(args) == 0 || !slices.Contains([]string{"claude", "codex", "sh"}, args[0]) {
 		return nil, errors.New(usage)
-	}
-	view, err := json.Marshal(s)
-	if err != nil {
-		return nil, err
 	}
 	a := []string{"run", "--rm", "-i", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=1000:1000", "--pull=never"}
 	if tty {
@@ -113,7 +128,7 @@ func containerArgs(s snapshot, online, tty bool, args []string) ([]string, error
 	if !online {
 		a = append(a, "--network=none")
 	}
-	return append(append(a, "-e", "PERMIT_VIEW="+string(view), image), args...), nil
+	return a, nil
 }
 
 func run(args []string) error {
@@ -121,14 +136,32 @@ func run(args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
+	if args[0] == "observe" {
+		return observe(args[1:], os.Stdout)
+	}
 	if args[0] == "_inside" {
 		return inside(args[1:])
 	}
 	f := flag.NewFlagSet("permit", flag.ContinueOnError)
 	online := f.Bool("online", false, "allow unrestricted networking")
 	file := f.String("snapshot", "", "one trusted ECS DescribeServices response")
+	var live scope
+	f.StringVar(&live.Profile, "profile", "", "explicit host AWS CLI profile")
+	f.StringVar(&live.Account, "account", "", "expected account ID")
+	f.StringVar(&live.Region, "region", "", "AWS region")
+	f.StringVar(&live.Cluster, "cluster", "", "list services in this ECS cluster")
+	f.StringVar(&live.Service, "service", "", "describe this ECS service")
 	if err := f.Parse(args[1:]); err != nil {
 		return err
+	}
+	enabled := live != (scope{})
+	if enabled {
+		if *file != "" {
+			return errors.New("cannot combine a snapshot with live AWS")
+		}
+		if err := live.validate(); err != nil {
+			return err
+		}
 	}
 	if args[0] == "shell-init" && *file == "" && f.NArg() == 0 {
 		path, err := os.Executable()
@@ -139,6 +172,15 @@ func run(args []string) error {
 		if *online {
 			opt = " --online"
 		}
+		if enabled {
+			opt += " --profile " + live.Profile + " --account " + live.Account + " --region " + live.Region
+			if live.Cluster != "" {
+				opt += " --cluster " + live.Cluster
+			}
+			if live.Service != "" {
+				opt += " --service " + live.Service
+			}
+		}
 		for _, name := range []string{"claude", "codex"} {
 			fmt.Printf("%s() { command '%s' run%s %s \"$@\"; }\n", name, strings.ReplaceAll(path, "'", "'\\''"), opt, name)
 		}
@@ -146,6 +188,22 @@ func run(args []string) error {
 	}
 	if args[0] != "run" {
 		return errors.New(usage)
+	}
+	terminal := exec.Command("stty", "-g")
+	terminal.Stdin = os.Stdin
+	a, err := containerArgs(*online, terminal.Run() == nil, f.Args())
+	if err != nil {
+		return err
+	}
+	path, err := exec.LookPath("docker")
+	if err != nil {
+		return err
+	}
+	if *online {
+		fmt.Fprintln(os.Stderr, "Permit: unrestricted network enabled. Use only approved data.")
+	}
+	if enabled {
+		return live.launch(path, a, f.Args())
 	}
 	data := []byte(demo)
 	if *file != "" {
@@ -159,19 +217,11 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	terminal := exec.Command("stty", "-g")
-	terminal.Stdin = os.Stdin
-	a, err := containerArgs(s, *online, terminal.Run() == nil, f.Args())
+	view, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
-	path, err := exec.LookPath("docker")
-	if err != nil {
-		return err
-	}
-	if *online {
-		fmt.Fprintln(os.Stderr, "Permit: unrestricted network enabled. Use only approved data.")
-	}
+	a = append(append(a, "-e", "PERMIT_VIEW="+string(view), image), f.Args()...)
 	return syscall.Exec(path, append([]string{"docker"}, a...), os.Environ())
 }
 

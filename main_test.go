@@ -55,8 +55,8 @@ func TestScope(t *testing.T) {
 
 func TestLaunch(t *testing.T) {
 	args := []string{"codex", "exec", "one argument; $HOME"}
-	a, err := containerArgs(snapshot{}, false, false, args)
-	if err != nil || !slices.Contains(a, "--network=none") || !slices.Equal(a[len(a)-3:], args) {
+	a, err := containerArgs(false, false, args)
+	if err != nil || !slices.Contains(a, "--network=none") {
 		t.Fatal(a, err)
 	}
 	for _, v := range a {
@@ -64,7 +64,7 @@ func TestLaunch(t *testing.T) {
 			t.Fatal(v)
 		}
 	}
-	if _, err := containerArgs(snapshot{}, false, false, []string{"--privileged"}); err == nil {
+	if _, err := containerArgs(false, false, []string{"--privileged"}); err == nil {
 		t.Fatal("unexpected command accepted")
 	}
 }

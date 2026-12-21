@@ -2,3 +2,5 @@
 !go.mod
 !main.go
 !Dockerfile
+!live.go
+!observe.go

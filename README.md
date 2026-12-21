@@ -1,8 +1,39 @@
 # Permit
 
+Review what Claude Code and Codex requested across sessions. Start with the
+local observer. The optional AWS container experiment is separate.
+
+Read the [design decisions](DESIGN.md) and [roadmap and next session handoff](ROADMAP.md).
+
+## Inspect a session locally
+
+With Go 1.24+ installed, run the synthetic example from this checkout.
+
+```sh
+go build .
+./permit observe testdata/example.jsonl
+```
+
+Replace the example with one or more explicitly selected local JSONL files.
+No Docker, AWS login, agent installation or network connection is needed
+for observation. No session discovery, uploads or history database.
+Use a trusted local file. Permit reads entire records, including sensitive data
+they may contain, in memory. Lines over 16 MiB stop the import.
+
+The timeline recognizes Claude assistant Bash tool requests and Codex
+response_item exec_command calls. It shows UTC timestamps and a small set of
+fixed labels. It does not print raw arguments, prompts or output. The AWS
+count uses the first whitespace-separated word and can miss wrappers, scripts
+and SDKs. Unsupported record types are skipped. Repeated inputs are counted
+again. Tool requests do not establish successful execution or infrastructure
+changes. This preview has only been checked against synthetic transcripts.
+
+## Container experiment
+
 Explore AWS diagnostics with Claude Code or Codex in a disposable container.
-This first experiment serves a snapshot of **one ECS service** to the stock AWS CLI.
-It makes no live AWS calls. There is no live authorization or approval system yet.
+Choose a static snapshot or live read-only inventory. The host refreshes a fixed
+set of STS and ECS reads. The stock AWS CLI in the container queries a local copy.
+There is no general AWS proxy or write approval path.
 
 ## Try it locally
 
@@ -23,6 +54,52 @@ aws ecs describe-services --cluster demo --services api
 aws ecs describe-services --cluster demo --services other
 aws ecs list-clusters
 exit
+```
+
+## Live AWS inventory
+
+Install AWS CLI v2 on the host. Sign into a trusted named profile and verify
+the intended account ID independently. Prefer a dedicated role granting only
+ecs:ListClusters, plus ecs:ListServices and ecs:DescribeServices when needed.
+Permit does not create a role or narrow the permissions of your host profile.
+Use standard commercial AWS regions. Replace the example values below.
+
+```sh
+./permit run --profile diagnostics --account 123456789012 --region eu-central-1 \
+  --cluster demo --service api sh
+```
+
+Inside the container these commands read the current projection.
+
+```sh
+aws sts get-caller-identity
+aws ecs list-clusters
+aws ecs list-services --cluster demo
+aws ecs describe-services --cluster demo --services api
+```
+
+The base scope includes the host caller identity (including its ARN and user
+ID) and all cluster ARNs in the region. Adding --cluster shares all service
+ARNs in that cluster. Adding --service also shares selected status and count
+fields for that service. Use names for both options. Other API operations
+and extra request fields are unsupported. Results are pinned to the host
+region regardless of client region overrides.
+
+The host checks the account before each collection. It refreshes once a
+minute, removing the view on failure. The built-in endpoint rejects data
+older than two minutes. An agent can read and retain the whole projected
+file. This is data minimization, not revocation. A private temporary directory
+under the host home holds the projection. Only its data subdirectory is
+mounted read-only. Use a local runtime that supports home directory sharing.
+An abrupt host exit may leave a .permit-* directory behind.
+
+To wrap agents in a trusted shell, use the same flags with shell-init.
+Review the generated functions before enabling them. Only enable --online
+if the caller identity and inventory may be shared with the model provider
+and other reachable services.
+
+```sh
+eval "$(./permit shell-init --online --profile diagnostics --account 123456789012 --region eu-central-1)"
 ```
 
 ## Run an agent
@@ -84,7 +161,7 @@ snapshot is static. Verify freshness separately.
 ## Trust boundaries
 
 - Use a trusted local runtime and image. Permit requests a non-root user,
-  dropped capabilities, no new privileges and no host mounts. It passes
+  dropped capabilities, no new privileges and only the live data mount when requested. It passes
   dummy credentials to the CLI. Keep real credentials out of the session.
 - The snapshot server runs alongside the agent. The agent can inspect the
   entire projected snapshot and change its own endpoint settings. This
@@ -96,4 +173,4 @@ snapshot is static. Verify freshness separately.
   production authorization.
 
 Run `go test ./...` and `go vet ./...` before contributing. Rebuild both
-the launcher and image after editing main.go. Licensed under MIT.
+the launcher and image after editing Go sources. Licensed under MIT.
