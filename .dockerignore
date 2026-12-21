@@ -4,3 +4,8 @@
 !Dockerfile
 !live.go
 !observe.go
+!discovery.go
+!local.go
+!broker.go
+!policy.go
+!mcp.go

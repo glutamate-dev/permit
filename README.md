@@ -1,9 +1,107 @@
 # Permit
 
-Review what Claude Code and Codex requested across sessions. Start with the
-local observer. The optional AWS container experiment is separate.
+Review what Claude Code and Codex requested with the [local observer](#inspect-a-session-locally).
+On macOS, you can also start a native session with a local AWS metadata broker.
+The [container experiment](#container-experiment) is separate.
 
 Read the [design decisions](DESIGN.md) and [roadmap and next session handoff](ROADMAP.md).
+
+## Local AWS reads on macOS
+
+Build with `go build .` here. From the root of a sibling checkout, try a
+synthetic session. No Docker, AWS credentials or cloud calls are needed.
+
+```sh
+../permit/permit local --demo sh
+aws ecs list-clusters
+aws ecs list-services --cluster demo
+aws ecs describe-services --cluster demo --services api
+aws ecs update-service --cluster demo --service api
+exit
+```
+
+The last request is denied. The demo has only these three ECS reads and
+`sts get-caller-identity`. Replace `sh` with `claude` or `codex` to try
+the fixtures with a native agent. Agent launches use your normal login
+and can contact your model provider, including in demo mode.
+
+### Configure one checkout
+
+Choose a trusted AWS CLI v2 profile, preferably a dedicated read-only role.
+Sign in outside Permit and independently check the expected account. From
+the target checkout root, replace the example values and save once.
+
+```sh
+../permit/permit local --save --profile diagnostics --account 123456789012 --region eu-central-1 --cluster demo
+../permit/permit local --show
+../permit/permit aws help
+```
+
+The settings live in a private file under `~/Library/Application Support/Permit`,
+keyed by the physical working directory. No keys or tokens are saved. Repeat
+`--save` to replace the settings. To run once, supply all scope flags before
+the launcher name and omit `--save`. Partial flags never inherit saved values.
+Omit `--cluster` to disable cluster-specific ECS requests. The other catalog
+reads still cover the account, including global services and cluster listing.
+
+### Start a session
+
+Choose one command in the configured directory. An optional quoted task after
+the agent name becomes the initial request.
+
+```sh
+../permit/permit local codex "Check the ECS deployment counts with Permit"
+../permit/permit local claude
+../permit/permit local sh
+```
+
+Claude Code receives a local stdio MCP server named `permit` for this launch.
+Check its connection with `/mcp`. Ask Claude to use `ecs_service_status` for
+the configured cluster. This tool lists up to 100 services and describes
+them in batches of ten. A service with `runningCount > 0` has running tasks.
+The response lists services with missing counts under `unknown`.
+Claude applies its normal permissions. Review denials in `/permissions`.
+Restart via Permit after upgrading an older session that used shell commands.
+
+Use `aws …` in the temporary Zsh shell. Codex receives the session's absolute
+`permit aws …` client path in its initial prompt. Try
+`permit aws ecs service-status --cluster demo` with demo fixtures.
+No shell startup files, persistent agent settings or repo hooks are edited.
+Exit to stop the broker. Ordinary launches are unchanged.
+
+- Run `permit aws help` for the exact commands. Use one value per flag,
+  names for ECS services, and a task ID or matching long ARN for a task.
+  Results are filtered JSON. Pipe to `jq` for local queries. `--output json`,
+  `--no-cli-pager` and the matching `--region` are accepted. Unknown options,
+  writes, credential operations, object contents and log events are denied.
+- The broker checks the operation and arguments before starting AWS CLI.
+  It runs STS before each service call and stops on account mismatch.
+  It uses a trusted CLI at `/opt/homebrew/bin/aws` or `/usr/local/bin/aws`
+  with a clean environment and ignored configured endpoints. Check the
+  host profile, login and IAM permissions outside Permit if a read fails.
+- Except for ECS service listing and the count summary, reads return at most
+  one API page. A recognized continuation
+  marker sets `_permitTruncated`. Missing fields or resources do not prove
+  absence. See [policy.go](policy.go) for the returned fields. The host can
+  receive sensitive fields before filtering, including Lambda environment
+  variables. Trust the CLI, its profile, credential helpers and any history
+  settings. Metadata can still be sensitive, misleading or subject to fees.
+
+### Local trust boundary
+
+The launcher removes inherited AWS settings and requests restrictions on
+`~/.aws` and Permit's settings. Codex uses a temporary workspace-write
+profile with shell networking and escalation disabled. Claude and Zsh use
+macOS `sandbox-exec` with file restrictions and retain network access.
+Check compatibility with other sandbox tools before relying on this setup.
+
+Permit mediates only its own client. It cannot narrow the host role or
+guarantee isolation from alternate credentials, privileged helpers, other
+clients, agent integrations or a hostile same-user process. Only share
+metadata approved for your agent and model provider. A private directory
+under `/private/tmp` holds requests and filtered responses during the session.
+Abrupt termination can leave files behind. Terminal messages omit arguments
+and data. They are not a durable audit record.
 
 ## Inspect a session locally
 

@@ -55,6 +55,14 @@ interface, but ordinary shell and SDK calls must be considered independently.
 
 ## Prior evidence
 
+The native `permit local` experiment works independently of the observer
+and Docker. Offline checks on macOS covered Claude and Codex version launches,
+a synthetic ECS request from the Codex sandbox, Claude MCP tool discovery,
+synthetic service counts, command denials and a fake host CLI. The metadata catalog and per-checkout settings are described in
+[README.md](README.md#local-aws-reads-on-macos). A hosted agent conversation,
+live role permissions, general SDK enforcement and tamper-resistant audit
+remain unverified for this path.
+
 The Docker prototype is a reference for data minimization. A local macOS
 smoke test on 2026-12-21 exercised host STS identity, ECS cluster and service
 inventory, a selected service, denied ListTasks, and a one-minute refresh

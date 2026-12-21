@@ -57,6 +57,12 @@ submit feedback. No automatic uploads of transcripts.
 
 ## Evidence and remaining work
 
+The native macOS experiment in [README.md](README.md#local-aws-reads-on-macos)
+adds a per-session broker for selected AWS metadata. Only commands submitted
+to that broker receive its operation, argument, account and output checks.
+The host still trusts the installed CLI and named profile. Local session files
+and terminal messages provide no independent audit or same-user isolation.
+
 The current Docker experiment still uses projected data. It cannot establish
 which records the agent consumed. The offline observer reads selected JSONL
 files and keeps no audit history. Neither provides native enforcement.

@@ -21,7 +21,7 @@ import (
 const image = "permit-local:dev"
 const target = "AmazonEC2ContainerServiceV20141113.DescribeServices"
 const demo = `{"services":[{"clusterArn":"cluster/demo","serviceName":"api","status":"ACTIVE","desiredCount":4,"runningCount":1,"pendingCount":3,"deployments":[{"status":"PRIMARY","runningCount":0,"rolloutState":"FAILED"}]}]}`
-const usage = observeUsage + `
+const usage = localUsage + "\n" + observeUsage + `
 permit run [--online] [--snapshot FILE] claude|codex|sh [args...]
 permit run [--online] --profile NAME --account ID --region REGION [--cluster NAME [--service NAME]] claude|codex|sh [args...]
 permit shell-init [--online] [same AWS flags]
@@ -136,6 +136,15 @@ func run(args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
+	if args[0] == "_mcp" {
+		return serveMCP(args[1:], os.Stdin, os.Stdout)
+	}
+	if args[0] == "local" {
+		return local(args[1:])
+	}
+	if args[0] == "aws" {
+		return client(clientDir(), args[1:], os.Stdout)
+	}
 	if args[0] == "observe" {
 		return observe(args[1:], os.Stdout)
 	}
@@ -226,7 +235,11 @@ func run(args []string) error {
 }
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	args := os.Args[1:]
+	if filepath.Base(os.Args[0]) == "aws" {
+		args = append([]string{"aws"}, args...)
+	}
+	if err := run(args); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			os.Exit(exit.ExitCode())

@@ -1,6 +1,6 @@
 FROM golang:1.27 AS build
 WORKDIR /src
-COPY go.mod main.go live.go observe.go ./
+COPY go.mod main.go live.go observe.go discovery.go local.go broker.go policy.go mcp.go ./
 RUN CGO_ENABLED=0 go build -o /permit .
 
 FROM node:24-trixie-slim
