@@ -21,7 +21,7 @@ import (
 const image = "permit-local:dev"
 const target = "AmazonEC2ContainerServiceV20141113.DescribeServices"
 const demo = `{"services":[{"clusterArn":"cluster/demo","serviceName":"api","status":"ACTIVE","desiredCount":4,"runningCount":1,"pendingCount":3,"deployments":[{"status":"PRIMARY","runningCount":0,"rolloutState":"FAILED"}]}]}`
-const usage = `permit observe SESSION.jsonl [...]
+const usage = observeUsage + `
 permit run [--online] [--snapshot FILE] claude|codex|sh [args...]
 permit run [--online] --profile NAME --account ID --region REGION [--cluster NAME [--service NAME]] claude|codex|sh [args...]
 permit shell-init [--online] [same AWS flags]

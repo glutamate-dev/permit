@@ -19,22 +19,19 @@ AWS access, enabling hooks or changing how they launch agents.
    ./permit observe testdata/example.jsonl
    ```
 
-   Expect three shell requests, two direct AWS command prefixes and no
-   malformed records. The mixed sample is synthetic. Review observe.go and
+   Expect three shell requests, two direct AWS command prefixes, two linked
+   results and no malformed records. The mixed sample is synthetic. Review observe.go and
    observe_test.go before changing the importer.
-2. Check both transcript formats against consented, sanitized samples.
-   Capture only minimal synthetic reproductions in Git. Cover unsupported
-   records, repeated events, incomplete last lines, missing timestamps,
-   tool failures and output containing secrets. Establish how to associate
-   tool results with requests without printing the raw result.
-3. Build the first useful local report. Show a chronological stream across
-   sessions and an infrastructure summary by service and operation. Distinguish
-   requests, observed results and independently confirmed changes. Never infer
-   that a resource changed from command text. Show unsupported or incomplete
-   coverage. Test that arbitrary arguments, file paths and control characters
-   cannot reach the terminal through untrusted records.
-4. Then explore session discovery with a visible scope and time range,
-   live hooks, and a terminal view for concurrent sessions. Keep explicitly
+2. Local validation on 2026-12-21 matched independent counts of Claude
+   Bash calls and Codex CommandExecution completions. The local Codex
+   files used item_completed events. Direct exec_command request pairing
+   still needs a real sample. Keep only minimal synthetic fixtures in Git.
+3. Coverage now separates known background messages and other tool
+   results from import warnings. Keep unknown records visible and test new
+   formats for collisions with shell request IDs.
+4. `permit observe --since 24h` now discovers local sessions and displays
+   the scope and UTC window. Next explore live hooks and a terminal view
+   for concurrent sessions. Keep explicitly
    selected files usable without installation. Decide how to deduplicate
    replayed and live events before combining them.
 

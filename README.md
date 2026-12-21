@@ -14,19 +14,66 @@ go build .
 ./permit observe testdata/example.jsonl
 ```
 
-Replace the example with one or more explicitly selected local JSONL files.
-No Docker, AWS login, agent installation or network connection is needed
-for observation. No session discovery, uploads or history database.
-Use a trusted local file. Permit reads entire records, including sensitive data
-they may contain, in memory. Lines over 16 MiB stop the import.
+To review the last day across local sessions, run the following command.
 
-The timeline recognizes Claude assistant Bash tool requests and Codex
-response_item exec_command calls. It shows UTC timestamps and a small set of
-fixed labels. It does not print raw arguments, prompts or output. The AWS
-count uses the first whitespace-separated word and can miss wrappers, scripts
-and SDKs. Unsupported record types are skipped. Repeated inputs are counted
-again. Tool requests do not establish successful execution or infrastructure
-changes. This preview has only been checked against synthetic transcripts.
+```sh
+./permit observe --since 24h
+```
+
+With a positive duration such as `30m` or `24h` and no file arguments,
+Permit recursively searches `~/.claude/projects` and `~/.codex/sessions`
+for regular `.jsonl` files, skipping symlinks. The report shows the file
+counts and UTC window. Input numbers follow sorted paths within each
+directory, Claude first. Missing directories contribute zero files.
+
+To limit the search to specific files, list them after the options, for
+example `./permit observe --since 2h SESSION.jsonl`. Without a duration,
+Permit requires explicit files and includes all dates.
+
+Permit scans entire files to link results. The window includes both endpoints
+and uses the request time or standalone completion time, regardless of file
+modification time. Undated calls are counted separately and excluded from
+windowed reports. Import and skipped counts cover all scanned records.
+
+Use trusted local files. Records can contain sensitive data and are read in
+memory. Lines over 16 MiB stop the import. Observation requires no Docker,
+AWS login, agent installation or network connection. There are no uploads
+or history database.
+
+The timeline combines Claude assistant Bash requests and Codex response_item
+exec_command calls in UTC order. It also reads Codex item_completed
+CommandExecution events. Standalone completions use the event timestamp and
+report structured exit or failure information, including declines. When a
+single completion ID matches a unique Codex request ID in the same file, the
+request row carries that status and is counted once. Explicit input numbers
+follow command-line order. Missing or invalid timestamps sort last. The AWS summary
+counts command prefixes (including declines) by a small allowlist of service
+and operation names. For Codex completion records it recognizes simple sh,
+bash and zsh -c or -lc wrappers. It checks the first whitespace-separated
+words and can miss wrappers, scripts and SDKs.
+
+Permit links a Claude tool_result or Codex function_call_output to a request
+when exactly one recognized request and one result share a nonempty ID in
+the same input and agent format. Claude's explicit is_error flag can mark
+a tool error. Permit does not interpret output text or print IDs, paths,
+prompts, arguments or output. A linked result alone cannot establish
+successful execution, API authorization or infrastructure changes.
+
+Repeated requests and files count again. Read the report as follows.
+
+- **Shell coverage** counts recognized requests without linked results and
+  timeline entries without usable timestamps. Standalone completions do
+  not imply a separate request was recorded.
+- **Import** counts malformed records or blocks (including truncated JSON),
+  unsupported records and results without an unambiguous owner. A result
+  with no matching request could belong to any tool.
+- **Skipped** counts familiar messages and metadata, other tool calls and
+  their uniquely matched results, and custom or MCP tool records. Permit
+  does not inspect wrapper code for nested commands. Zero import warnings
+  cannot establish that every shell command was recorded.
+
+Local Claude Code and Codex transcripts have been checked. The Codex
+exec_command request format has only been tested with synthetic examples.
 
 ## Container experiment
 
