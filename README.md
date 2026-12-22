@@ -11,14 +11,30 @@ role and review the [trust boundary](#local-trust-boundary). Permit covers
 a specific catalog of reads in one account and region, plus global services.
 It cannot guarantee isolation from other credentials or privileged tools.
 
-## Try it in a minute
+## Install on macOS
 
-With Go 1.24+ installed, build from this checkout. The demo needs no Docker,
-AWS account or agent login.
+Homebrew builds the latest commit on `main`. Use the Permit repository
+itself as the tap and install the development build.
 
 ```sh
-go build .
-./permit console --demo
+brew tap glutamate-dev/permit https://github.com/glutamate-dev/permit.git
+brew install --HEAD glutamate-dev/permit/permit
+```
+
+To pick up new commits, run `brew upgrade --fetch-HEAD glutamate-dev/permit/permit`.
+Homebrew handles Go at build time. Live reads require AWS CLI v2, and
+launching Codex or Claude Code requires the corresponding agent.
+
+To build from a checkout with Go 1.24+, run `go install .` and put your Go
+bin directory on PATH. You can also run `go build .` and use `./permit`
+in place of `permit` below.
+
+## Try it in a minute
+
+The demo needs no Docker, AWS CLI, AWS account or agent login.
+
+```sh
+permit console --demo
 ```
 
 Press `/`, type `describe-services` and press Enter. Press Enter to edit the
@@ -43,17 +59,15 @@ provider. Use Zsh to keep the exercise offline.
 For scripts and CI, run without a terminal.
 
 ```sh
-./permit doctor --demo
-./permit inspect --demo ecs list-clusters
-./permit inspect --demo ecs describe-services --cluster demo --services api
+permit doctor --demo
+permit inspect --demo ecs list-clusters
+permit inspect --demo ecs describe-services --cluster demo --services api
 ```
 
 ## Local AWS reads on macOS
 
-Install from this checkout with `go install .` and put your Go bin directory
-on PATH, or use the absolute path to the built binary. Launch from the
-directory where you want the agent to work. Bare `permit` opens the console
-on a terminal and prints help when piped.
+Launch from the directory where you want the agent to work. Bare `permit`
+opens the console on a terminal and prints help when piped.
 
 ### Configure one checkout
 
@@ -236,17 +250,16 @@ and the separate [container experiment](#container-experiment).
 
 ## Inspect a session locally
 
-With Go 1.24+ installed, run the synthetic example from this checkout.
+From a checkout, try the synthetic session included in the repository.
 
 ```sh
-go build .
-./permit observe testdata/example.jsonl
+permit observe testdata/example.jsonl
 ```
 
-To review the last day across local sessions, run the following command.
+To review the last day across local sessions, run this from any directory.
 
 ```sh
-./permit observe --since 24h
+permit observe --since 24h
 ```
 
 With a positive duration such as `30m` or `24h` and no file arguments,
@@ -256,7 +269,7 @@ counts and UTC window. Input numbers follow sorted paths within each
 directory, Claude first. Missing directories contribute zero files.
 
 To limit the search to specific files, list them after the options, for
-example `./permit observe --since 2h SESSION.jsonl`. Without a duration,
+example `permit observe --since 2h SESSION.jsonl`. Without a duration,
 Permit requires explicit files and includes all dates.
 
 Permit scans entire files to link results. The window includes both endpoints
