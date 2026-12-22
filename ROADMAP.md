@@ -1,7 +1,7 @@
 # Permit roadmap and handoff
 
-Updated 2026-12-21. The milestones below are a proposed sequence, not
-released versions. See [DESIGN.md](DESIGN.md) for product decisions and
+Updated 2026-12-22. The milestones below are a proposed sequence.
+See [DESIGN.md](DESIGN.md) for product decisions and
 release gates and [README.md](README.md) for what works now.
 
 ## Current priority · AWS program proxy and sandbox
@@ -13,6 +13,15 @@ console, setup, role pinning and policy template are described in the
 still needs review of actual IAM grants, alternate credential sources,
 agent network access and real hosted sessions. Preserve offline denial
 tests for each new action and output field.
+
+The native path now supports optional ECS pins, scoped ARN inputs, distinct
+usage and policy errors, opt-in Bash/Zsh functions and persistent local
+session summaries. Use `permit status --events` to review broker activity.
+This history is separate from transcript import. The next acceptance check
+is a hosted conversation with each agent using synthetic ECS data, with
+explicit operator consent for the model calls. Check fresh and resumed
+sessions, automatic correction of malformed reads and continued independent
+work after a policy refusal.
 
 ## Observer work
 
@@ -67,8 +76,11 @@ and sandbox enforcement. SDK calls require separate coverage.
 
 The native `permit local` experiment works independently of the observer
 and Docker. Offline checks on macOS covered Claude and Codex version launches,
-a synthetic ECS request from the Codex sandbox, Claude and Zsh sandbox probes,
-synthetic service counts, command denials and a fake host CLI. The metadata
+an ECS discovery and diagnosis using returned ARNs under all three sandbox
+policies, synthetic service counts, command denials and a fake host CLI.
+Additional tests cover linked worktree reads, workspace and sibling write
+rules, offline npm scripts, SQLite and loopback HTTP. History tests cover
+write failures, interrupted sessions, concurrent writers and retention. The metadata
 catalog and per-checkout settings are described in
 [README.md](README.md#local-aws-reads-on-macos). A hosted agent conversation,
 live role permissions, general SDK enforcement and tamper-resistant audit

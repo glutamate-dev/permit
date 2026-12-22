@@ -1,4 +1,4 @@
-# Permit decisions · 2026-12-21
+# Permit decisions · 2026-12-22
 
 Help developers understand, approve and audit what coding agents do.
 Start with Claude Code and Codex CLI on macOS and AWS. A developer should
@@ -66,6 +66,15 @@ Only commands submitted to the broker receive these checks.
 The host still trusts the installed CLI and named profile. Local session files
 and terminal messages provide no independent audit or same-user isolation.
 
+The native host now writes one private activity file per session, syncs a
+broker decision before executing a request, and records the outcome before
+releasing results. A session can contain several AWS calls for one request.
+The history counts broker requests and retains selected metadata only.
+Setup and login checks, client-side presentation and other programs are
+outside this record. The local writer prunes closed sessions on startup
+using the proposed age and size defaults. Same-user tamper resistance,
+configurable retention and independent evidence remain open.
+
 The current Docker experiment still uses projected data. It cannot establish
 which records the agent consumed. The offline observer reads selected JSONL
 files and keeps no audit history. Neither provides native enforcement.
@@ -76,7 +85,10 @@ a non-root child could write a test workspace, could not read a synthetic
 secret and could not append to a protected file. This exercised one shell
 command, not a complete Claude or Codex session.
 
-Next, test the native launcher with existing logins, shell tools, agent hooks,
+The native launcher now supports opt-in Bash and Zsh functions, developer
+workflow arguments and a session summary. ECS cluster pinning is optional
+within the configured account and region. Legacy listing-only settings keep
+their meaning. Next, test hosted sessions with existing logins, agent hooks,
 startup cost and privileged local integrations. Verify protection of audit
 files and IPC across subprocesses, audit failures and interrupted sessions.
 Check which AWS operations can actually be mediated before advertising coverage.

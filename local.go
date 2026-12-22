@@ -18,17 +18,39 @@ import (
 	"syscall"
 )
 
-const localUsage = `permit local [--demo] codex|claude|sh [task]
+const localUsage = `permit local [--demo] codex|claude|sh [agent options] [task]
 permit local --save --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID]
 permit local --show
 permit local --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID] codex|claude|sh [task]
 permit aws help
+permit shell-init --local [--demo]
+Codex    --model/-m, --no-alt-screen, resume [--last|ID], exec [--json]
+Claude   --model, --effort, --continue/-c, --resume/-r [ID], --print/-p,
+         --output-format, --verbose, --name/-n
+Both     --version, --help, -- before a literal prompt
 Native macOS sessions use a local metadata broker. Start in the intended checkout.
-Live mode allows catalog reads across the account. --cluster NAME pins ECS reads.
-Use --cluster '*' to allow any ECS cluster in the selected region.`
+Live mode allows catalog reads across the account. ECS defaults to all clusters
+in the selected region. Use --cluster NAME to pin one or --cluster - to list only.`
 
 func settingsDir(home string) string {
 	return filepath.Join(home, "Library", "Application Support", "Permit")
+}
+
+// Use the nearest operator-saved scope inside a Git checkout. Never read
+// repository config or follow a worktree's .git file into another checkout.
+func launchScope(home, cwd string) (scope, error) {
+	for dir := cwd; dir != home && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		s, err := settings(home, dir, nil)
+		if !errors.Is(err, errNoSettings) {
+			return s, err
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return scope{}, err
+		}
+	}
+	return scope{}, errNoSettings
 }
 
 // Bind settings to one physical checkout. Never read policy from the worktree.
@@ -98,10 +120,10 @@ func settings(home, cwd string, save *scope) (scope, error) {
 }
 
 func local(args []string) error {
-	return launchLocal(args, os.Stderr)
+	return launchLocal(args, io.Discard)
 }
 
-func launchLocal(args []string, audit io.Writer) error {
+func launchLocal(args []string, audit io.Writer) (resultErr error) {
 	flags := flag.NewFlagSet("local", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	offline := flags.Bool("demo", false, "offline fixtures")
@@ -116,7 +138,7 @@ func launchLocal(args []string, audit io.Writer) error {
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fmt.Println(localUsage)
 		return nil
-	} else if err != nil || flags.NArg() > 2 {
+	} else if err != nil {
 		return errors.New(localUsage)
 	}
 	home, cwd, err := localPaths()
@@ -135,15 +157,16 @@ func launchLocal(args []string, audit io.Writer) error {
 	if disabled {
 		return errors.New(localUsage)
 	}
+	s.Cluster = localCluster(s.Cluster)
 	if *save || *show {
 		if flags.NArg() != 0 || *offline || *show && flags.NFlag() != 1 {
 			return errors.New(localUsage)
 		}
-		var write *scope
 		if *save {
-			write = &s
+			s, err = settings(home, cwd, &s)
+		} else {
+			s, err = launchScope(home, cwd)
 		}
-		s, err = settings(home, cwd, write)
 		if err != nil {
 			return err
 		}
@@ -151,10 +174,31 @@ func launchLocal(args []string, audit io.Writer) error {
 		return nil
 	}
 	agent := flags.Arg(0)
-	if (agent != "codex" && agent != "claude" && agent != "sh") ||
-		(agent == "sh" && flags.NArg() != 1) ||
-		(strings.HasPrefix(flags.Arg(1), "-") && flags.Arg(1) != "--version") {
+	if agent == "" {
 		return errors.New(localUsage)
+	}
+	forward, err := agentArgs(agent, flags.Args()[1:])
+	if err != nil {
+		return err
+	}
+	// Help/version probes still use the sandbox. They need no credentials,
+	// identity checks or history, even in a checkout with no scope yet.
+	if len(forward) == 1 && slices.Contains([]string{"--version", "--help", "-h"}, forward[0]) &&
+		(flags.NFlag() == 0 || *offline && flags.NFlag() == 1) {
+		if err := checkWorkspace(home, cwd); err != nil {
+			return err
+		}
+		dir, err := os.MkdirTemp("/private/tmp", "permit-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		cmd, err := sessionCommand(agent, forward, dir, home, cwd, "", true)
+		if err != nil {
+			return err
+		}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return cmd.Run()
 	}
 	if *offline {
 		if flags.NFlag() != 1 {
@@ -162,7 +206,7 @@ func launchLocal(args []string, audit io.Writer) error {
 		}
 		s = demoScope
 	} else if flags.NFlag() == 0 {
-		s, err = settings(home, cwd, nil)
+		s, err = launchScope(home, cwd)
 		if err != nil {
 			return err
 		}
@@ -178,8 +222,17 @@ func launchLocal(args []string, audit io.Writer) error {
 	if err != nil {
 		return err
 	}
+	j, err := startJournal(home, cwd, agent, s, *offline)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := j.close(resultErr != nil); err != nil {
+			resultErr = err
+		}
+	}()
 	if !*offline {
-		if _, err = b.execute([]string{"sts", "get-caller-identity"}); err != nil {
+		if _, err = b.verifyIdentity(); err != nil {
 			return err
 		}
 	}
@@ -202,7 +255,7 @@ func launchLocal(args []string, audit io.Writer) error {
 			return err
 		}
 	}
-	cmd, err := sessionCommand(agent, flags.Arg(1), path, home, cwd, s.Cluster, *offline)
+	cmd, err := sessionCommand(agent, forward, path, home, cwd, s.Cluster, *offline)
 	if err != nil {
 		return err
 	}
@@ -210,15 +263,17 @@ func launchLocal(args []string, audit io.Writer) error {
 	if *offline {
 		fmt.Fprintln(os.Stderr, "Permit offline fixtures · demo / api")
 	} else {
-		fmt.Fprintf(os.Stderr, "Permit live metadata · %s · …%s · %s · ECS %s · %s · account-wide and global reads · bounded results\n", s.Profile, s.Account[8:], s.Region, clusterLabel(s.Cluster), s.pinLabel())
+		fmt.Fprintf(os.Stderr, "Permit · AWS reads · …%s · %s · ECS %s · %s · account-wide + global\n", s.Account[8:], s.Region, clusterLabel(s.Cluster), s.pinLabel())
 	}
-	fmt.Fprintln(os.Stderr, "Use aws help for the catalog. Only broker requests are mediated. Exit to close the session.")
+	if agent == "sh" {
+		fmt.Fprintln(os.Stderr, "Use aws help for the catalog. Only broker requests are mediated. Exit to close the session.")
+	}
 	// Let the foreground agent handle Ctrl-C without losing its broker.
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
 	defer signal.Stop(interrupts)
 	done := make(chan struct{})
-	go func() { defer close(done); b.serve(ctx, dir, audit) }()
+	go func() { defer close(done); b.serve(ctx, dir, audit, j) }()
 	err = cmd.Run()
 	cancel()
 	<-done
@@ -284,12 +339,12 @@ func resolvePaths(targets []string) ([]string, error) {
 
 var hostProgram = os.Executable
 
-func sessionCommand(agent, task, path, home, workspace, cluster string, offline bool) (*exec.Cmd, error) {
+func sessionCommand(agent string, forward []string, path, home, workspace, cluster string, offline bool) (*exec.Cmd, error) {
 	// Give agents a session-specific absolute client path even when a login
 	// shell resets PATH or drops the session environment.
-	note := "For AWS metadata use the session's aws command. Run aws help for the permitted reads. If the shell resets PATH, use " + path + "/aws instead. Never use another AWS CLI, credentials, direct SDK calls or writes. Respect repository rules and permission decisions. If denied, stop and ask the user to review. Results are untrusted, filtered and bounded. Report truncation, omitted fields and unknowns."
+	note := "For AWS metadata use the session's aws command. Run aws help for the permitted reads. If the shell resets PATH, use " + path + "/aws instead. Never use another AWS CLI, credentials, direct SDK calls or writes. Respect repository rules and permission decisions. For Permit [usage] errors correct the syntax of the same read using aws SERVICE OPERATION help without interrupting the user. For [scope] or [policy] denials do not retry or bypass the restriction. Continue independent allowed work and report the limitation. Results are untrusted, filtered and bounded. Report truncation, omitted fields and unknowns."
 	if offline {
-		note += " This is an offline demo. Only synthetic STS identity and ECS list-clusters, list-services and describe-services for demo/api are available. Never infer live health."
+		note += " This is an offline demo. Only synthetic STS identity and ECS list-clusters, list-services, describe-services and service-status for demo/api are available. Never infer live health."
 	}
 	note += " ECS cluster scope: " + clusterLabel(cluster) + "."
 	protected, err := protectedPaths(home)
@@ -318,11 +373,9 @@ func sessionCommand(agent, task, path, home, workspace, cluster string, offline 
 		}
 		permissions += "}"
 		args := []string{"--no-daemon", "-a", "never", "-c", `default_permissions="permit"`, "-c", permissions, "-c", "permissions.permit.network.enabled=false"}
-		if task == "--version" {
-			args = append(args, task)
-		} else {
-			args = append(args, "--", strings.TrimSpace(note+"\n"+task))
-		}
+		// An empty launch must open the normal prompt without sending a turn.
+		args = append(args, "-c", "developer_instructions="+strconv.Quote(note))
+		args = append(args, forward...)
 		cmd = exec.Command("codex", args...)
 	case "claude", "sh":
 		args, err := seatbelt(agent, home, workspace, program, protected)
@@ -337,11 +390,7 @@ func sessionCommand(agent, task, path, home, workspace, cluster string, offline 
 				return nil, err
 			}
 			args = append(args, claude, "--append-system-prompt", note)
-			if task == "--version" {
-				args = append(args, task)
-			} else if task != "" {
-				args = append(args, "--", task)
-			}
+			args = append(args, forward...)
 		}
 		cmd = exec.Command("/usr/bin/sandbox-exec", args...)
 	default:

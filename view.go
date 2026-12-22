@@ -97,7 +97,13 @@ func (c *console) draw(screen tcell.Screen) {
 	}
 	v.put(v.w-13, 1, 11, badge, mode+" · READ")
 	s := c.scope
-	if s.Profile != "" {
+	if c.page == savedActivity {
+		label := "All checkouts · broker requests · UTC"
+		if c.offline {
+			label = "Demo sessions only · UTC"
+		}
+		v.line(2, v.normal, label)
+	} else if s.Profile != "" {
 		v.line(2, v.normal, fmt.Sprintf("…%s  %s  ECS %s  ·  %s  ·  %s", s.Account[8:], s.Region, clusterLabel(s.Cluster), s.Profile, s.pinLabel()))
 	} else {
 		v.line(2, v.muted, "No saved scope for this directory")
@@ -127,7 +133,7 @@ func (c *console) draw(screen tcell.Screen) {
 				v.put(17, 6+i, v.w-19, v.normal, c.draft[i])
 			}
 		}
-		v.line(11, v.muted, "ECS: empty lists clusters · * allows all")
+		v.line(11, v.muted, "ECS  blank = all · name = pin · - = list only")
 		if v.h >= 18 {
 			v.line(12, v.muted, "Ctrl-L adds CLI profiles · Ctrl-U clears")
 		}
@@ -217,7 +223,7 @@ func (c *console) draw(screen tcell.Screen) {
 		if v.w >= 80 {
 			footer = "↑↓ move  / find  : aws  Enter edit  l launch  a activity  s setup  ?  q"
 		}
-	case result, history:
+	case result, history, savedActivity:
 		n := len(c.lines)
 		if c.page == history {
 			n = len(c.events)
@@ -237,11 +243,12 @@ func (c *console) draw(screen tcell.Screen) {
 			} else {
 				line = c.lines[i]
 				if c.offset > 0 {
-					line = line[min(len(line), c.offset):]
+					runes := []rune(line)
+					line = string(runes[min(len(runes), c.offset):])
 				}
 			}
 			style := v.normal
-			if strings.Contains(line, "denied") || strings.Contains(line, "failed") {
+			if strings.Contains(line, "denied") || strings.Contains(line, "failed") || strings.Contains(line, "blocked (") || strings.Contains(line, "unconfirmed") {
 				style = v.warn
 			}
 			v.line(5+i-c.scroll, style, line)
@@ -249,9 +256,14 @@ func (c *console) draw(screen tcell.Screen) {
 		if c.page == result {
 			v.line(v.h-5, v.muted, "Selected fields · results may be incomplete")
 		}
-		footer = "↑↓ scroll   PgUp/Dn   g/G ends   Esc back"
+		footer = "↑↓ scroll   h saved sessions   Esc back"
 		if c.page == result {
 			footer = "↑↓ scroll   ←→ pan   g/G ends   Esc back"
+		} else if c.page == savedActivity {
+			footer = "↑↓ scroll  ←→ pan  t events  r refresh  Esc"
+			if c.timeline {
+				footer = "↑↓ scroll  ←→ pan  t summary  r refresh  Esc"
+			}
 		}
 	case launch:
 		v.line(4, v.accent, "Start a session in this directory")
@@ -271,7 +283,7 @@ func (c *console) draw(screen tcell.Screen) {
 			":    type an aws command (no shell)",
 			"↵    edit, then Enter to run · ^U clear",
 			"l    launch Codex, Claude or Zsh",
-			"a    recent broker activity",
+			"a    activity, then h for saved sessions",
 			"s    change live scope     q  quit",
 			"Only broker requests are checked.",
 		} {

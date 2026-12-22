@@ -140,6 +140,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "status":
+		return status(args[1:], os.Stdout)
 	case "setup", "console", "inspect", "doctor":
 		return workspaceCommand(args, os.Stdout)
 	case "policy":
@@ -156,6 +158,16 @@ func run(args []string) error {
 	}
 	if args[0] == "observe" {
 		return observe(args[1:], os.Stdout)
+	}
+	if args[0] == "shell-init" && len(args) >= 2 && args[1] == "--local" {
+		if len(args) > 3 || len(args) == 3 && args[2] != "--demo" {
+			return errors.New("usage: permit shell-init --local [--demo]")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		return localShellInit(os.Stdout, exe, len(args) == 3)
 	}
 	if args[0] == "_inside" {
 		return inside(args[1:])
@@ -254,6 +266,12 @@ func main() {
 			os.Exit(exit.ExitCode())
 		}
 		fmt.Fprintln(os.Stderr, err)
+		switch requestCode(err) {
+		case "usage":
+			os.Exit(2)
+		case "scope", "policy":
+			os.Exit(3)
+		}
 		os.Exit(1)
 	}
 }

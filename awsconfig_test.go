@@ -138,11 +138,11 @@ region = us-east-1
 		t.Fatal(screen)
 	}
 	press(c, "\r")
-	if c.page != setupPage || c.field != 3 || c.proposed() != (scope{Profile: "first", Region: "eu-central-1", Account: "123456789012"}) {
+	if c.page != setupPage || c.field != 3 || c.proposed() != (scope{Profile: "first", Region: "eu-central-1", Account: "123456789012", Cluster: "*"}) {
 		t.Fatal(c.draft, c.field)
 	}
 	press(c, "*\x10j\r")
-	if c.field != 1 || c.proposed() != (scope{Profile: "second", Region: "us-east-1"}) {
+	if c.field != 1 || c.proposed() != (scope{Profile: "second", Region: "us-east-1", Cluster: "*"}) {
 		t.Fatal("scope carried over", c.draft)
 	}
 	press(c, "\x10k\r\r")
@@ -170,7 +170,7 @@ role_arn = arn:aws:iam::123456789012:role/Audit
 		t.Fatal("replaced saved values")
 	}
 	press(c, "\x15other\r")
-	if c.proposed() != (scope{Profile: "other"}) {
+	if c.proposed() != (scope{Profile: "other", Cluster: "*"}) {
 		t.Fatal("stale profile details", c.draft)
 	}
 }

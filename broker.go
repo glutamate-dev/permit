@@ -24,22 +24,22 @@ type broker struct {
 	read reader
 }
 
-func (s scope) authorize(args []string) ([]string, error) {
-	if len(args) == 4 && args[0] == "ecs" && args[1] == "service-status" && args[2] == "--cluster" {
-		cluster, ok := s.value("cluster", args[3])
-		if !ok {
-			return nil, errDenied
-		}
-		return []string{"ecs", "service-status", "--cluster", cluster}, nil
-	}
-	return s.command(args)
+func (b broker) execute(args []string) ([]byte, error) {
+	return b.tracked(args, nil)
 }
 
-func (b broker) execute(args []string) ([]byte, error) {
-	cmd, err := b.authorize(args)
+func (b broker) tracked(args []string, j *journal) ([]byte, error) {
+	cmd, err := b.command(args)
+	if recordErr := j.decision(args, err); recordErr != nil {
+		return nil, recordErr
+	}
 	if err != nil {
 		return nil, err
 	}
+	return j.outcome(b.runApproved(cmd))
+}
+
+func (b broker) runApproved(cmd []string) ([]byte, error) {
 	if cmd[0] == "ecs" && cmd[1] == "service-status" {
 		b.Cluster = cmd[3]
 		return b.serviceStatus()
@@ -157,14 +157,15 @@ type request struct {
 	Sent time.Time
 }
 type reply struct {
-	Data  json.RawMessage
-	Error string
+	Data    json.RawMessage
+	Error   string
+	Problem *requestError `json:",omitempty"`
 }
 
 var requestName = regexp.MustCompile(`^request-[0-9]+\.json$`)
 var unavailable = errors.New("Permit session unavailable. Start a fresh permit local session")
 
-func (b broker) serve(ctx context.Context, dir *os.Root, log io.Writer) {
+func (b broker) serve(ctx context.Context, dir *os.Root, log io.Writer, j *journal) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -183,14 +184,14 @@ func (b broker) serve(ctx context.Context, dir *os.Root, log io.Writer) {
 					return
 				}
 				if e.Type().IsRegular() && requestName.MatchString(e.Name()) {
-					b.process(dir, e.Name(), log)
+					b.process(dir, e.Name(), log, j)
 				}
 			}
 		}
 	}
 }
 
-func (b broker) process(dir *os.Root, name string, log io.Writer) {
+func (b broker) process(dir *os.Root, name string, log io.Writer, j *journal) {
 	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return
@@ -203,17 +204,20 @@ func (b broker) process(dir *os.Root, name string, log io.Writer) {
 	var req request
 	res := reply{Error: "invalid or expired Permit request"}
 	if err == nil && len(raw) <= 8192 && json.Unmarshal(raw, &req) == nil && time.Since(req.Sent) >= 0 && time.Since(req.Sent) < 45*time.Second {
-		data, err := b.execute(req.Args)
+		data, err := b.tracked(req.Args, j)
 		if err != nil {
 			res.Error = err.Error()
+			errors.As(err, &res.Problem)
 		} else {
 			res = reply{Data: data}
 		}
-		action := b.actionName(req.Args)
+		action := actionName(req.Args)
 		status := "ok"
 		if err != nil {
 			status = "failed"
-			if errors.Is(err, errDenied) {
+			if requestCode(err) == "usage" {
+				status = "invalid"
+			} else if errors.Is(err, errDenied) {
 				status = "denied"
 			}
 		}
@@ -274,6 +278,9 @@ func client(dir string, args []string, w io.Writer) error {
 		var res reply
 		if json.Unmarshal(raw, &res) != nil {
 			return unavailable
+		}
+		if res.Problem != nil {
+			return res.Problem
 		}
 		if res.Error != "" {
 			return errors.New(res.Error)
@@ -359,13 +366,9 @@ func (b broker) serviceStatus() ([]byte, error) {
 	return json.Marshal(summary)
 }
 
-func (s scope) actionName(args []string) string {
-	if cmd, err := s.authorize(args); err == nil {
-		args = cmd
-	}
-	if len(args) >= 2 {
-		key := args[0] + " " + args[1]
-		if _, ok := operations[key]; ok || key == "ecs service-status" {
+func actionName(args []string) string {
+	if i := operationIndex(args); i >= 0 && i+2 <= len(args) {
+		if key := args[i] + " " + args[i+1]; knownAction(key) {
 			return key
 		}
 	}
@@ -375,8 +378,12 @@ func (s scope) actionName(args []string) string {
 func clientHelp(dir string, args []string, w io.Writer) error {
 	// These environment hints only affect help. Clean shells get the full catalog.
 	cluster, offline := "*", false
-	if dir != "" && os.Getenv("PERMIT_SESSION") == dir {
+	hasScope := dir != "" && os.Getenv("PERMIT_SESSION") == dir
+	if hasScope {
 		cluster = os.Getenv("PERMIT_ECS_CLUSTER")
+		if cluster != "" && cluster != "*" && !simpleID.MatchString(cluster) {
+			return errDenied
+		}
 		offline = os.Getenv("PERMIT_MODE") == "demo"
 	}
 	reads := availableReads(cluster, offline)
@@ -387,6 +394,20 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 			return errDenied
 		}
 		fmt.Fprintln(w, "aws "+syntax(key, op)+"\nSelected fields · "+op.fields)
+		if strings.HasPrefix(key, "ecs ") && strings.Contains(op.options, "cluster") {
+			fmt.Fprintln(w, "Use a cluster name or matching ARN.")
+			if hasScope {
+				fmt.Fprintln(w, "ECS scope · "+clusterLabel(cluster))
+				if strings.HasPrefix(op.options, "cluster?") {
+					fmt.Fprintln(w, "Omit --cluster to use the default cluster.")
+				}
+			} else {
+				fmt.Fprintln(w, "Scope unavailable. A pinned session can require --cluster.")
+			}
+			if key == "ecs describe-services" {
+				fmt.Fprintln(w, "Use 1–10 service names or matching cluster-qualified service ARNs.")
+			}
+		}
 		return nil
 	}
 	var lines []string
@@ -402,7 +423,7 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 	if offline {
 		fmt.Fprintln(w, "Permit demo · synthetic data only · demo/api")
 	} else {
-		fmt.Fprintln(w, "Permit metadata reads · one value per option · first page by default · --max-items 1..1000 where shown")
+		fmt.Fprintln(w, "Permit metadata reads · one value per option except --services (1–10) · first page by default · --max-items 1..1000 where shown")
 	}
 	fmt.Fprintln(w, "Local formatting · --query EXPRESSION · --output json|text · applied after filtering")
 	fmt.Fprintln(w, strings.Join(lines, "\n"))

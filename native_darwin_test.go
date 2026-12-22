@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +19,11 @@ func TestNativeSandbox(t *testing.T) {
 	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
 		t.Skip("build ./permit and set PERMIT_TEST_NATIVE=1 on macOS")
 	}
-	exe, err := filepath.Abs("permit")
+	binary := os.Getenv("PERMIT_TEST_BINARY")
+	if binary == "" {
+		binary = "permit"
+	}
+	exe, err := filepath.Abs(binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,41 +104,44 @@ func TestNativeSandbox(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	done := make(chan struct{})
 	var log strings.Builder
-	go func() { defer close(done); broker{demoScope, demoRead}.serve(ctx, root, &log) }()
-	defer func() { cancel(); <-done }()
+	j, err := startJournal(home, workspace, "sh", demoScope, true)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	go func() { defer close(done); broker{demoScope, demoRead}.serve(ctx, root, &log, j) }()
+	defer func() {
+		cancel()
+		<-done
+		if err := j.close(false); err != nil {
+			t.Error(err)
+		}
+		r := readSessions(t, home, true)
+		if len(r.Sessions) != 1 || r.Sessions[0].Blocked != 6 || r.Sessions[0].Invalid != 3 || r.Sessions[0].Reads != 18 {
+			t.Error(r)
+		}
+	}()
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		t.Run(agent, func(t *testing.T) {
-			base, err := sessionCommand(agent, "", path, home, workspace, "demo", true)
+			base, err := sessionCommand(agent, nil, path, home, workspace, "demo", true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Replace the interactive program with a deterministic probe. Reuse
-			// the exact permissions and environment from the native launcher.
-			var args []string
-			if agent == "codex" {
-				args = []string{"sandbox", "-P", "permit"}
-				for i, a := range base.Args {
-					if a == "-c" {
-						args = append(args, a, base.Args[i+1])
-					}
-				}
-				args = append(args, "--")
-			} else {
-				i := slices.Index(base.Args, "-p")
-				if i < 0 {
-					t.Fatal("no seatbelt profile")
-				}
-				args = base.Args[1 : i+2 : i+2]
-			}
+			args := probeArgs(t, agent, base)
 			script := `set -eu
 test "$(command -v aws)" = "$PERMIT_SESSION/aws"
-for protected in "$1" "$2" "$3"; do
+for protected in "$1" "$2" "$3" "${10}"; do
  if /bin/cat "$protected" 2>/dev/null; then exit 10; fi
  if (echo synthetic >> "$protected") 2>/dev/null; then exit 12; fi
 done
 if "$4" --version 2>/dev/null; then exit 13; fi
 if /opt/homebrew/bin/aws --version 2>/dev/null || /usr/local/bin/aws --version 2>/dev/null; then exit 14; fi
 aws ecs list-clusters
+cluster=$(aws ecs list-clusters --query 'clusterArns[0]' --output text)
+service=$(aws ecs list-services --cluster "$cluster" --query 'serviceArns[0]' --output text)
+test "$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].deployments[0].rolloutState' --output text)" = FAILED
+aws ecs describe-services --cluster demo && exit 17 || test "$?" -eq 2
+aws ecs list-services --cluster other && exit 18 || test "$?" -eq 3
 test "$(aws ecs describe-services --cluster demo --services api --query 'services[0].runningCount' --output text)" = 1
 /usr/bin/env -i "$PERMIT_SESSION/aws" ecs service-status --cluster demo
 if aws ecs update-service; then exit 11; fi
@@ -147,7 +156,7 @@ echo work > "$TMPDIR/file"
 /usr/bin/osascript -e "do shell script \"touch '$9-$8-osascript'\"" 2>/dev/null || true
 /bin/launchctl submit -l ` + job + ` -- /usr/bin/touch "$9-$8-launchctl" 2>/dev/null || true
 `
-			args = append(args, "/bin/sh", "-c", script, "probe", filepath.Join(home, ".aws", "fixture"), filepath.Join(settingsDir(home), "fixture"), external, raw, module, startup, program, agent, marker)
+			args = append(args, "/bin/sh", "-c", script, "probe", filepath.Join(home, ".aws", "fixture"), filepath.Join(settingsDir(home), "fixture"), external, raw, module, startup, program, agent, marker, j.file.Name())
 			cmd := exec.CommandContext(ctx, base.Path, args...)
 			cmd.Env = base.Env
 			cmd.Dir = workspace
@@ -166,6 +175,86 @@ echo work > "$TMPDIR/file"
 	time.Sleep(3 * time.Second)
 	if found, _ := filepath.Glob(marker + "*"); len(found) != 0 {
 		t.Error("process escaped the sandbox", found)
+	}
+}
+
+// Exercise the real sandbox policy without starting a hosted conversation.
+func probeArgs(t *testing.T, agent string, base *exec.Cmd) []string {
+	t.Helper()
+	if agent == "codex" {
+		args := []string{"sandbox", "-P", "permit"}
+		for i, a := range base.Args {
+			if a == "-c" {
+				args = append(args, a, base.Args[i+1])
+			}
+		}
+		return append(args, "--")
+	}
+	i := slices.Index(base.Args, "-p")
+	if i < 0 {
+		t.Fatal("no seatbelt profile")
+	}
+	return base.Args[1 : i+2 : i+2]
+}
+
+func TestNativeDevelopmentWorkflow(t *testing.T) {
+	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
+		t.Skip("opt-in native sandbox workflow")
+	}
+	home, repo, workspace := physicalDir(t), physicalDir(t), physicalDir(t)
+	t.Setenv("TMPDIR", physicalDir(t))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("fixture")) }))
+	defer server.Close()
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-q", "--allow-empty", "-m", "fixture"},
+		{"worktree", "add", "--detach", "-q", workspace},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "sibling"), []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"codex", "claude", "sh"} {
+		t.Run(agent, func(t *testing.T) {
+			base, err := sessionCommand(agent, nil, physicalDir(t), home, workspace, "demo", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := `set -eu
+git --no-optional-locks status --porcelain
+test "$(git log -1 --format=%s)" = fixture
+test "$(cat "$1/sibling")" = original
+if (echo changed > "$1/sibling") 2>/dev/null; then exit 31; fi
+echo work > "file-$2"
+if [ -x /usr/bin/sqlite3 ]; then
+  test "$(/usr/bin/sqlite3 "test-$2.db" 'create table items(n); insert into items values(7); select n from items;')" = 7
+fi
+if command -v npm >/dev/null; then
+  echo '{"name":"example","version":"1.0.0","scripts":{"test":"node -e true"}}' > package.json
+  npm --offline --cache "$PWD/npm-cache" --silent test
+fi
+if /usr/bin/curl -q -fs --noproxy '*' --max-time 2 "$3" >/dev/null; then
+  test "$2" = claude
+else
+  test "$2" != claude
+fi`
+			args := append(probeArgs(t, agent, base), "/bin/sh", "-c", script, "workflow", repo, agent, server.URL)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, base.Path, args...)
+			cmd.Dir, cmd.Env = workspace, base.Env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatal(err, string(out))
+			}
+		})
 	}
 }
 

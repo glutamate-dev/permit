@@ -108,6 +108,8 @@ func syntax(key string, op operation) string {
 
 const summaryKey = "ecs service-status"
 
+var summaryOperation = operation{iam: "ECS · Permit summary", options: "cluster", fields: "services.serviceName services.status services.runningCount services.desiredCount services.pendingCount unknown _permitTruncated _permitOmitted"}
+
 // Shared by the terminal and CLI help. The broker still
 // validates every request independently of what the client advertises.
 func availableReads(cluster string, offline bool) map[string]operation {
@@ -125,10 +127,20 @@ func availableReads(cluster string, offline bool) map[string]operation {
 		if cluster == "" && (slices.Contains(opts, "cluster") || slices.Contains(opts, "clusters")) {
 			continue
 		}
+		if cluster == "*" || cluster == "default" {
+			if len(opts) > 0 && opts[0] == "cluster" {
+				opts[0] = "cluster?"
+				op.options = strings.Join(opts, " ")
+			}
+		}
 		reads[key] = op
 	}
 	if cluster != "" {
-		reads[summaryKey] = operation{iam: "ECS · Permit summary", options: "cluster", fields: "services.serviceName services.status services.runningCount services.desiredCount services.pendingCount unknown _permitTruncated _permitOmitted"}
+		op := summaryOperation
+		if cluster == "*" || cluster == "default" {
+			op.options = "cluster?"
+		}
+		reads[summaryKey] = op
 	}
 	return reads
 }
@@ -137,7 +149,7 @@ var (
 	namePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$`)
 	simpleID    = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,254}$`)
 	metadata    = regexp.MustCompile(`^[A-Za-z0-9_./:+@=-]{1,1000}$`)
-	errDenied   = errors.New("Permit denied this operation or option. Run permit aws help for supported reads")
+	errDenied   = errors.New("Permit denied [policy] · Only catalog reads are allowed. Run aws help")
 )
 
 func (s scope) value(key, v string) (string, bool) {
@@ -146,11 +158,13 @@ func (s scope) value(key, v string) (string, bool) {
 		n, err := strconv.Atoi(v)
 		return v, err == nil && n >= 1 && n <= 1000 && v == strconv.Itoa(n)
 	case "cluster", "clusters":
+		v = strings.TrimPrefix(v, "arn:aws:ecs:"+s.Region+":"+s.Account+":cluster/")
 		if s.Cluster == "*" {
 			return v, simpleID.MatchString(v)
 		}
 		return s.Cluster, s.Cluster != "" && v == s.Cluster
 	case "services", "service-name":
+		v = strings.TrimPrefix(v, "arn:aws:ecs:"+s.Region+":"+s.Account+":service/"+s.Cluster+"/")
 		return v, simpleID.MatchString(v)
 	case "tasks", "container-instances":
 		// AWS list operations return long ARNs. Only accept this account and cluster.
@@ -173,80 +187,6 @@ func (s scope) value(key, v string) (string, bool) {
 	default:
 		return v, namePattern.MatchString(v)
 	}
-}
-
-func (s scope) command(args []string) ([]string, error) {
-	if len(args) < 2 || len(args) > 16 {
-		return nil, errDenied
-	}
-	// Accept the supported global options on either side of the operation.
-	// Parse them together to reject duplicates across both positions.
-	prefix := 0
-	for prefix < len(args) && strings.HasPrefix(args[prefix], "--") {
-		switch args[prefix] {
-		case "--no-cli-pager":
-			prefix++
-		case "--region", "--output":
-			prefix += 2
-		default:
-			return nil, errDenied
-		}
-	}
-	if prefix+2 > len(args) {
-		return nil, errDenied
-	}
-	if prefix > 0 {
-		args = append(append([]string{}, args[prefix:]...), args[:prefix]...)
-	}
-	key := args[0] + " " + args[1]
-	op, ok := operations[key]
-	if !ok {
-		return nil, errDenied
-	}
-	opts := map[string]string{}
-	for i := 2; i < len(args); i++ {
-		k, ok := strings.CutPrefix(args[i], "--")
-		if !ok || opts[k] != "" {
-			return nil, errDenied
-		}
-		if k == "no-cli-pager" {
-			opts[k] = "yes"
-			continue
-		}
-		i++
-		if i == len(args) || args[i] == "" {
-			return nil, errDenied
-		}
-		opts[k] = args[i]
-	}
-	delete(opts, "no-cli-pager")
-	if opts["output"] == "json" {
-		delete(opts, "output")
-	}
-	if opts["region"] == s.Region {
-		delete(opts, "region")
-	}
-	// Bind task ARNs to the requested cluster even in an all-clusters session.
-	if s.Cluster == "*" && simpleID.MatchString(opts["cluster"]) {
-		s.Cluster = opts["cluster"]
-	}
-	cmd := strings.Fields(key)
-	for _, spec := range strings.Fields(op.options) {
-		k, optional := strings.CutSuffix(spec, "?")
-		if optional && opts[k] == "" {
-			continue
-		}
-		v, ok := s.value(k, opts[k])
-		if !ok {
-			return nil, errDenied
-		}
-		cmd = append(cmd, "--"+k, v)
-		delete(opts, k)
-	}
-	if len(opts) > 0 {
-		return nil, errDenied
-	}
-	return cmd, nil
 }
 
 type fieldSet map[string]fieldSet

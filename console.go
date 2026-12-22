@@ -25,6 +25,7 @@ const (
 	confirm       = "Confirm identity"
 	result        = "Response"
 	history       = "Activity"
+	savedActivity = "Sessions"
 	launch        = "Launch"
 	helpPage      = "Keys"
 )
@@ -51,6 +52,8 @@ type console struct {
 	quit                           bool
 	work                           func(context.Context) completion
 	busy                           string
+	journal                        *journal
+	timeline                       bool
 }
 
 type completion struct {
@@ -78,6 +81,9 @@ func newConsole(home, cwd string, s scope, offline, setupOnly bool) *console {
 func (c *console) startSetup() {
 	s := c.scope
 	c.draft = [4]string{s.Profile, s.Account, s.Region, s.Cluster}
+	if s.Profile != "" {
+		c.draft[3] = clusterInput(s.Cluster)
+	}
 	c.draftProfile = s.Profile
 	c.focus(0)
 	c.page = setupPage
@@ -151,7 +157,7 @@ func (c *console) profileChoices() []string {
 }
 
 func (c *console) proposed() scope {
-	return scope{Profile: c.draft[0], Account: c.draft[1], Region: c.draft[2], Cluster: c.draft[3]}
+	return scope{Profile: c.draft[0], Account: c.draft[1], Region: c.draft[2], Cluster: localCluster(c.draft[3])}
 }
 
 func (c *console) reads() []string {
@@ -174,12 +180,18 @@ func (c *console) example(key string) string {
 	op := c.catalog[key]
 	parts := []string{"aws", key}
 	for _, spec := range strings.Fields(op.options) {
+		if spec == "cluster?" {
+			spec = "cluster"
+		}
 		if strings.HasSuffix(spec, "?") {
 			continue
 		}
 		value := ""
-		if (spec == "cluster" || spec == "clusters") && c.scope.Cluster != "*" {
+		if spec == "cluster" || spec == "clusters" {
 			value = c.scope.Cluster
+			if value == "*" {
+				value = "default"
+			}
 		}
 		if spec == "services" && c.offline {
 			value = "api"
@@ -197,17 +209,34 @@ func (c *console) read(line string) {
 	if len(args) > 0 && args[0] == "aws" {
 		args = args[1:]
 	}
-	if _, err := c.scope.authorize(args); err != nil {
-		c.notice = "Denied · check the operation, scope and required options (Esc to return)"
-		c.record("denied", c.scope.actionName(args))
+	if !c.offline && c.journal == nil {
+		j, err := startJournal(c.home, c.cwd, "console", c.scope, false)
+		if err != nil {
+			c.notice = err.Error()
+			return
+		}
+		c.journal = j
+	}
+	if _, err := c.scope.command(args); err != nil {
+		if writeErr := c.journal.decision(args, err); writeErr != nil {
+			c.notice = writeErr.Error()
+			return
+		}
+		c.notice = strings.TrimPrefix(err.Error(), "Permit ")
+		if requestCode(err) == "usage" {
+			c.record("invalid", actionName(args))
+		} else {
+			c.notice = "Denied · " + strings.TrimPrefix(c.notice, "denied ")
+			c.record("denied", actionName(args))
+		}
 		return
 	}
-	c.title = c.scope.actionName(args)
+	c.title = actionName(args)
 	c.mode = ""
-	home, s, demo := c.home, c.scope, c.offline
+	home, s, demo, j := c.home, c.scope, c.offline, c.journal
 	c.busy = "Reading " + c.title
 	c.work = func(ctx context.Context) completion {
-		data, err := inspect(ctx, home, s, demo, args)
+		data, err := inspect(ctx, home, s, demo, args, j)
 		return completion{data: data, err: err}
 	}
 }
@@ -229,6 +258,32 @@ func (c *console) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (c *console) loadSessions() {
+	home, offline, timeline := c.home, c.offline, c.timeline
+	c.busy = "Loading recent sessions"
+	c.work = func(ctx context.Context) completion {
+		if home == "" {
+			var err error
+			home, _, err = localPaths()
+			if err != nil {
+				return completion{err: err}
+			}
+		}
+		report, err := readActivity(home, time.Now().Add(-24*time.Hour), offline, timeline)
+		return completion{data: []byte(report.text()), err: err}
+	}
+}
+
+func (c *console) showLines(page, text string) {
+	c.lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	c.maxWidth = 0
+	for _, line := range c.lines {
+		c.maxWidth = max(c.maxWidth, len([]rune(line)))
+	}
+	c.scroll, c.offset = 0, 0
+	c.page = page
+}
+
 func (c *console) finish(r completion) {
 	c.busy = ""
 	c.work = nil
@@ -240,6 +295,12 @@ func (c *console) finish(r completion) {
 		return
 	}
 	switch c.page {
+	case history, savedActivity:
+		c.title = "Last 24h"
+		if c.timeline {
+			c.title = "Events · UTC"
+		}
+		c.showLines(savedActivity, string(r.data))
 	case setupPage:
 		c.choices = r.names
 		for name := range c.hints {
@@ -258,14 +319,7 @@ func (c *console) finish(r completion) {
 			return
 		}
 		c.record("ok", c.title)
-		c.lines = strings.Split(out.String(), "\n")
-		c.maxWidth = 0
-		for _, line := range c.lines {
-			c.maxWidth = max(c.maxWidth, len(line))
-		}
-		c.scroll = 0
-		c.page = result
-		c.offset = 0
+		c.showLines(result, out.String())
 		truncated := bytes.Contains(r.data, []byte(`"_permitTruncated":true`))
 		omitted := bytes.Contains(r.data, []byte(`"_permitOmitted":[`))
 		switch {
@@ -416,7 +470,7 @@ func (c *console) key(k *tcell.EventKey, h int) {
 				return
 			}
 			if c.proposed().validateLocal() != nil {
-				c.notice = "Check profile, 12-digit account, region and optional ECS name or *"
+				c.notice = "Check profile, 12-digit account, region and optional ECS name"
 				return
 			}
 			c.page = review
@@ -441,6 +495,10 @@ func (c *console) key(k *tcell.EventKey, h int) {
 			c.pos = 0
 		case helpPage:
 			c.page = c.back
+		case savedActivity:
+			c.page = history
+			c.scroll, c.offset = 0, 0
+			c.lines = nil
 		default:
 			c.page = browse
 			c.lines = nil
@@ -480,6 +538,12 @@ func (c *console) key(k *tcell.EventKey, h int) {
 		}
 	case confirm:
 		if r == 'y' {
+			if err := c.journal.close(false); err != nil {
+				c.notice = err.Error()
+				c.journal = nil
+				return
+			}
+			c.journal = nil
 			draft := c.proposed()
 			draft.RoleID = c.role.id
 			s, err := settings(c.home, c.cwd, &draft)
@@ -496,7 +560,13 @@ func (c *console) key(k *tcell.EventKey, h int) {
 			c.notice = "Account matched · saved for this checkout"
 			c.quit = c.setupOnly
 		}
-	case result:
+	case result, savedActivity:
+		if c.page == savedActivity && (r == 'r' || r == 't') {
+			if r == 't' {
+				c.timeline = !c.timeline
+			}
+			c.loadSessions()
+		}
 		if key == tcell.KeyLeft || r == 'h' {
 			c.offset = max(0, c.offset-20)
 		}
@@ -505,6 +575,9 @@ func (c *console) key(k *tcell.EventKey, h int) {
 		}
 		c.scroll = navigate(k, c.scroll, max(1, len(c.lines)-step+1), step)
 	case history:
+		if r == 'h' {
+			c.loadSessions()
+		}
 		c.scroll = navigate(k, c.scroll, max(1, len(c.events)-step+1), step)
 	case launch:
 		c.scroll = navigate(k, c.scroll, len(launchers), 1)
@@ -554,7 +627,7 @@ func (c *console) launchAgent(screen tcell.Screen) error {
 	if !c.offline {
 		// Launch exactly the displayed scope even if another terminal edits settings.
 		s := c.scope
-		args = []string{"--profile", s.Profile, "--account", s.Account, "--region", s.Region, "--cluster", s.Cluster, "--role-id", s.RoleID}
+		args = []string{"--profile", s.Profile, "--account", s.Account, "--region", s.Region, "--cluster", clusterInput(s.Cluster), "--role-id", s.RoleID}
 	}
 	if err := screen.Suspend(); err != nil {
 		return err
@@ -573,7 +646,7 @@ func (c *console) launchAgent(screen tcell.Screen) error {
 	return nil
 }
 
-func runConsole(home, cwd string, s scope, offline, setupOnly bool) error {
+func runConsole(home, cwd string, s scope, offline, setupOnly bool) (runErr error) {
 	screen, err := tcell.NewScreen()
 	if err != nil {
 		return err
@@ -588,6 +661,7 @@ func runConsole(home, cwd string, s scope, offline, setupOnly bool) error {
 		screen.Fini()
 		if setupOnly && c.notice != "" && c.page == browse {
 			fmt.Fprintln(os.Stdout, c.notice+" · run permit to open the console")
+			fmt.Fprintln(os.Stdout, "Use your usual codex and claude commands · review permit shell-init --local")
 		}
 	}()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
@@ -596,6 +670,15 @@ func runConsole(home, cwd string, s scope, offline, setupOnly bool) error {
 	go screen.ChannelEvents(events, ctx.Done())
 	done := make(chan completion, 1)
 	var cancel context.CancelFunc
+	defer func() {
+		if cancel != nil {
+			cancel()
+			<-done
+		}
+		if err := c.journal.close(runErr != nil); err != nil {
+			runErr = err
+		}
+	}()
 	for !c.quit {
 		c.draw(screen)
 		select {
@@ -615,7 +698,7 @@ func runConsole(home, cwd string, s scope, offline, setupOnly bool) error {
 			switch ev := event.(type) {
 			case *tcell.EventResize:
 				w, h := screen.Size()
-				if c.page == result {
+				if c.page == result || c.page == savedActivity {
 					c.scroll = min(c.scroll, max(0, len(c.lines)-h+10))
 					c.offset = min(c.offset, max(0, c.maxWidth-w+4))
 				}

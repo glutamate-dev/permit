@@ -56,12 +56,13 @@ func TestRefuseBeforeSTS(t *testing.T) {
 	for _, line := range []string{
 		"", "ecs", "ecs list", "ecs update-service", "s3 cp a b", "s3api get-object", "ssm get-parameter", "secretsmanager get-secret-value", "lambda get-function", "logs filter-log-events", "sts assume-role", "configure export-credentials", "ecr get-login-password", "iam create-user",
 		"ecs list-services", "ecs list-services --cluster other", "ecs list-services --cluster demo --cluster demo",
-		"ecs describe-services --cluster demo --services api api2",
+		"ecs describe-services --cluster demo --services a b c d e f g h i j k",
+		"ecs describe-services --cluster demo --services api file:///tmp/X",
 		"ecs describe-services --cluster demo --services --debug",
 		"ecs describe-services --cluster demo --services file:///tmp/X",
 		"ecs describe-services --cluster demo --services api;id",
 		"ecs describe-services --cluster demo --services api --include TAGS",
-		"ecs describe-services --cluster=demo --services api",
+		"ecs describe-services --cluster=other --services api",
 		"ecs describe-tasks --cluster demo --tasks arn:aws:ecs:eu-central-1:111111111111:task/demo/123",
 		"ecs describe-task-definition --task-definition arn:aws:ecs:eu-west-1:000000000000:task-definition/api:1",
 		"elbv2 describe-target-health --target-group-arn arn:aws:elasticloadbalancing:eu-central-1:111111111111:targetgroup/demo/0123456789abcdef",
@@ -84,6 +85,7 @@ func TestRefuseBeforeSTS(t *testing.T) {
 func TestCanonicalReads(t *testing.T) {
 	for _, test := range []struct{ input, want string }{
 		{"ecs describe-services --services api --cluster demo --no-cli-pager --output json --region eu-central-1", "ecs describe-services --cluster demo --services api"},
+		{"ecs describe-services --cluster=demo --services api web", "ecs describe-services --cluster demo --services api web"},
 		{"ecs describe-tasks --cluster demo --tasks arn:aws:ecs:eu-central-1:000000000000:task/demo/123", "ecs describe-tasks --cluster demo --tasks 123"},
 		{"ecs describe-task-definition --task-definition arn:aws:ecs:eu-central-1:000000000000:task-definition/api:42", "ecs describe-task-definition --task-definition api:42"},
 		{"logs describe-log-groups --log-group-name-prefix /aws/lambda/", "logs describe-log-groups --log-group-name-prefix /aws/lambda/"},
@@ -150,12 +152,12 @@ func TestAllClustersOptIn(t *testing.T) {
 		"ecs describe-tasks --cluster demo --tasks arn:aws:ecs:eu-central-1:000000000000:task/other/123",
 		"ecs service-status --cluster *", "ecs list-services --cluster *", "ecs describe-clusters --clusters file://test",
 		"ecs service-status --cluster --debug", "ecs list-tasks --cluster other --cluster demo"} {
-		if _, err := s.authorize(strings.Fields(line)); !errors.Is(err, errDenied) {
+		if _, err := s.command(strings.Fields(line)); !errors.Is(err, errDenied) {
 			t.Fatal(line)
 		}
 	}
 	for _, line := range []string{"ecs list-services --cluster other", "ecs describe-clusters --clusters other", "ecs describe-tasks --cluster other --tasks arn:aws:ecs:eu-central-1:000000000000:task/other/123"} {
-		if _, err := s.authorize(strings.Fields(line)); err != nil {
+		if _, err := s.command(strings.Fields(line)); err != nil {
 			t.Fatal(line, err)
 		}
 	}
@@ -172,12 +174,12 @@ func TestPaginationAndGlobalOptions(t *testing.T) {
 		"ecs list-services --cluster demo --max-items 101", "sts get-caller-identity --max-items 1",
 		"ec2 describe-instances --starting-token abc", "eks list-clusters --page-size 1",
 	} {
-		if _, err := testScope.authorize(strings.Fields(line)); err == nil {
+		if _, err := testScope.command(strings.Fields(line)); err == nil {
 			t.Fatal(line)
 		}
 	}
 	for _, n := range []string{"0", "-1", "1.5", "01", "+1", "1001", "--debug", "file://test"} {
-		if _, err := testScope.authorize([]string{"eks", "list-clusters", "--max-items", n}); err == nil {
+		if _, err := testScope.command([]string{"eks", "list-clusters", "--max-items", n}); err == nil {
 			t.Fatal(n)
 		}
 	}

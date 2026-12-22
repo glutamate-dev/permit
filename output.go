@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -20,7 +19,7 @@ type presentation struct {
 	text  bool
 }
 
-var badQuery = errors.New("invalid JMESPath query for the selected metadata")
+var badQuery = usageError("Invalid JMESPath query for the selected metadata")
 
 func parseOutput(args []string) ([]string, presentation, error) {
 	var p presentation
@@ -35,13 +34,13 @@ func parseOutput(args []string) ([]string, presentation, error) {
 		if !inline {
 			i++
 			if i == len(args) {
-				return nil, p, errDenied
+				return nil, p, usageError("Missing value for " + name)
 			}
 			value = args[i]
 		}
 		if name == "--output" {
 			if format != "" || value != "json" && value != "text" {
-				return nil, p, errDenied
+				return nil, p, usageError("Use --output json or text once")
 			}
 			format = value
 			p.text = value == "text"

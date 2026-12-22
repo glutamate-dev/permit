@@ -51,7 +51,8 @@ aws ecs update-service --cluster demo --service api
 exit
 ```
 
-The proxy denies the update. Exit returns to the activity view. The demo
+The proxy denies the update. Exit returns to the activity view. Press
+`h` for saved demo sessions, or run `permit status --demo` later. The demo
 contains only a synthetic STS account, three ECS reads and an ECS count
 summary. Launching a coding agent, even in demo mode, can contact its model
 provider. Use Zsh to keep the exercise offline.
@@ -85,8 +86,10 @@ opens the console on a terminal and prints help when piped.
    opens a profile picker if it finds several options. A single profile
    fills the form automatically. Check the suggested account and region,
    enter any missing values and choose an optional ECS cluster. Leave
-   the cluster empty for listing only, enter a name to pin cluster-specific
-   calls, or type `*` to allow named clusters across the selected region.
+   the cluster empty for **any cluster in the selected region**. Enter a
+   name to pin cluster-specific calls, or `-` for listing only. Existing
+   listing-only settings reopen as `-` and keep their restriction. The old
+   `*` spelling still works for all clusters.
    This setting does not restrict other services or account-level ECS reads.
 4. Review the scope, press `y` to check STS, then review the returned identity
    and press `y` to save. For an assumed role, Permit pins its unique role ID
@@ -116,21 +119,69 @@ preserves the checkout's existing values until you change them.
 
 The private settings file in `~/Library/Application Support/Permit` is keyed
 by physical directory. It contains the scope and optional role ID. No keys,
-tokens or role session names are saved. Repeat setup to change it. Legacy
-settings retain account-only checks until you repeat setup.
+tokens or role session names are saved. Setup always edits the current
+directory. Launchers, the console, `doctor`, `inspect` and `local --show`
+use the nearest saved scope up to and including the first directory with a
+`.git` entry. Lookup stops before the home directory or filesystem root.
+Nested repositories and linked worktrees need their own setup. A subdirectory
+launch keeps that subdirectory as the workspace. Legacy settings retain
+account-only checks until you repeat setup.
 
 For noninteractive configuration, `local --save` validates the syntax and
 writes settings without calling AWS. Supply `--role-id` with the expected
 assumed-role ID (the portion of STS UserId before the colon) to pin it.
 Omitting this flag replaces any previous role pin with account-only checks.
 Supply all scope flags before a launcher without `--save` for one run.
-Partial flags never inherit saved values.
+Partial flags never inherit saved values. Omitting `--cluster` on a new save
+or explicit one-off scope enables all clusters. Use `--cluster -` for
+listing only. This default applies to the native broker. The separate
+container experiment still requires explicit inventory selection.
 
 ```sh
 permit local --save --profile diagnostics --account 123456789012 --region eu-central-1 --cluster demo
 permit local --show
 permit doctor
 ```
+
+### Use your usual agent commands
+
+After setup, preview the native functions and enable them in a trusted
+Bash or Zsh session with no conflicting aliases or functions.
+
+```sh
+permit shell-init --local
+eval "$(permit shell-init --local)"
+type codex claude
+codex
+claude --continue
+permit status
+```
+
+For future shells, copy the two printed function definitions into your
+`~/.zshrc` or `~/.bashrc` once. They use the absolute path to Permit.
+Regenerate them if that path changes. Permit leaves startup files alone.
+To try the same integration with synthetic AWS data, use
+`eval "$(permit shell-init --local --demo)"` in a fresh shell. Agent
+launches can still contact the model provider.
+
+The functions route every invocation in that shell through Permit. A
+missing scope, invalid option or failed launch stops there. Use
+`permit setup` from the intended checkout to configure it. Plain
+`--version` and `--help` use the sandbox without AWS or a saved scope.
+Use `unset -f codex claude` to remove the functions from the current shell.
+Direct executable paths, `command codex`, IDEs and other shells can still
+launch agents outside Permit. The older `permit shell-init` without
+`--local` targets Docker.
+
+Existing logins and session stores stay in place. Common forms include
+`codex resume --last`, `codex exec --json "task"`, `claude -r` and
+`claude --model opus -p "task"`. Use `permit local --help` for supported
+flags. Workspace, server and permission overrides are rejected. Use `--`
+before a literal prompt that looks like a flag or subcommand. Codex receives
+the AWS guidance through a session-only `developer_instructions` override,
+which takes precedence over that config key for this launch. Opening Codex
+without a prompt sends no initial task from Permit. Claude gets an appended
+system prompt. No agent configuration files are edited by Permit.
 
 ### Console keys
 
@@ -142,7 +193,8 @@ permit doctor
 | `:` | Type an AWS read directly. No shell, pipes or quoting |
 | ← → | Pan across long JSON lines |
 | `l` | Launch an agent or Zsh. Exit the child to resume the console |
-| `a` | Review up to 200 recent outcomes held in memory |
+| `a` then `h` | Review up to 200 in-memory events, then open saved sessions |
+| `t` / `r` in saved sessions | Toggle individual events or totals / refresh |
 | `s` | Edit live settings. Demo mode stays offline |
 | `?` / Esc / `q` | Help, back or quit |
 
@@ -171,7 +223,9 @@ Respect agent approval prompts. No permissions are auto-approved by Permit.
   catalog. The host enforces the active scope on every read.
 - The 72 AWS operations include ECS, EKS, EC2 networking, load balancers,
   RDS, CloudFormation, Lambda and S3 bucket inventory. Use one value per
-  option. Matching `--region`, `--no-cli-pager` and JSON output are supported.
+  option except `ecs describe-services --services`, which accepts 1–10
+  space-separated values. Both `--name value` and `--name=value` work for
+  single values. Matching `--region`, `--no-cli-pager` and JSON output are supported.
   Writes, credentials, object contents, log events, endpoint overrides and
   unknown options are denied. See [policy.go](policy.go) for exact coverage.
 - The session proxy applies `--query` (JMESPath) and `--output json|text`
@@ -189,6 +243,67 @@ Respect agent approval prompts. No permissions are auto-approved by Permit.
   batches of ten and reports missing counts under `unknown`.
 - For offline discovery outside a session, run `permit aws help`. For an
   offline shell, use `permit local --demo sh`.
+
+The session accepts short ECS names and matching cluster and cluster-qualified
+service ARNs. For example, inside the demo shell you can use the identifiers
+from each read directly in the next one.
+
+```sh
+cluster=$(aws ecs list-clusters --query 'clusterArns[0]' --output text)
+service=$(aws ecs list-services --cluster "$cluster" --query 'serviceArns[0]' --output text)
+aws ecs describe-services --cluster "$cluster" --services "$service" \
+  --query 'services[0].[serviceName,runningCount,desiredCount,deployments[0].rolloutState]' --output text
+```
+
+Without a pin, omitting `--cluster` uses the cluster named `default`.
+Specify any other cluster explicitly, including a non-default pinned cluster.
+Account, region and cluster mismatches stop at the broker.
+
+| Feedback | Exit | Next step |
+| --- | --- | --- |
+| `[usage]` | 2 | Correct the same read using `aws SERVICE OPERATION help` |
+| `[scope]` | 3 | Stop this request. The target is outside the session scope |
+| `[policy]` | 3 | Stop this request. Writes and unsupported operations or options are blocked |
+| Other failures | 1 | Check the session, host login, IAM or local recording error |
+
+Agents are instructed to correct usage errors independently and keep working
+on unrelated allowed tasks after a block. Permit never grants broader access
+on retry.
+
+### Review saved activity
+
+```sh
+permit status
+permit status --since 2h --events
+permit status --demo --json
+```
+
+The report includes sessions with activity in the last 24 hours by default,
+newest first. Times are UTC. Totals cover the whole selected session.
+`--events` shows individual outcomes in order. `--demo` selects synthetic
+sessions only. In the console press `a`, then `h`, then `t` for events.
+Demo consoles show only demo sessions.
+
+The host records native launches (including demo launches), live console
+reads and live `permit inspect` requests under
+`~/Library/Application Support/Permit/history`. Standalone demo reads,
+setup and doctor checks, local formatting errors and transcript imports
+stay out of this history. A read counts one successful broker request,
+including any internal identity checks, pagination or batches. Service row
+counts can include repeated results. Partial responses are flagged.
+These records cannot establish which results the agent used or whether
+other tools changed infrastructure.
+
+Each private session file contains timestamps, launcher, a safe directory
+basename, account suffix, region, demo flag, recognized operation names,
+decisions, outcomes and counts. Unknown actions are labeled `unknown`.
+Permit stores no prompts, command arguments, response values or credentials.
+It syncs the decision before executing a broker read and the outcome before
+returning data. Recording failures stop protected reads. A pending read
+without a recorded outcome after interruption is marked `unconfirmed`.
+On session creation Permit prunes closed files older than 30 days or beyond
+a 1 GiB history budget, oldest first. Active files can exceed this budget.
+History stays on this Mac and has no independent integrity guarantee.
 
 ### Local trust boundary
 
@@ -229,19 +344,22 @@ access. Code left in the workspace, caches or `~/.claude` (including hooks and
 settings) can run in later sessions without a sandbox. Review changes there
 as you would any agent's output. A private directory
 in `/private/tmp` holds requests and filtered responses during the session.
-Abrupt termination can leave files behind. Activity records omit arguments
-and output and are neither durable nor tamper-resistant.
+Abrupt termination can leave files behind. The sandbox blocks the Permit
+settings and history directory. A process outside the sandbox with the
+same user privileges can alter local history.
 
 For development, run `go test -race ./...` and `go vet ./...`. On macOS,
 after `go build .`, run the native tests with Codex and Claude installed.
 
 ```sh
-PERMIT_TEST_NATIVE=1 go test -race -count=1 -run TestNativeSandbox .
+PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' .
 ```
 
 This runs deterministic
 shell probes under the launchers' sandbox policies using synthetic files and
-the real proxy. It also tries to change host code, swap protected directories
+the real proxy. It checks Git worktree access, workspace edits, SQLite and
+offline npm scripts when available, and HTTP to a local test server.
+It also tries to change host code, swap protected directories
 and launch a background app or launchd job outside the sandbox. It does not
 start a hosted conversation or call AWS.
 

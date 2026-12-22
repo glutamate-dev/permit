@@ -72,7 +72,7 @@ func TestRefuseInvalidOutputOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = testScope.authorize(cmd); err == nil {
+		if _, err = testScope.command(cmd); err == nil {
 			t.Fatal(cmd)
 		}
 	}

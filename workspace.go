@@ -26,10 +26,14 @@ const consoleUsage = `Permit  ·  AWS metadata for coding agents
   permit setup                 Discover, verify and save this checkout's AWS scope
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
   permit doctor [--demo]       Check tools, scope, identity and denial rules
+  permit status [--since 24h] [--demo] [--events] [--json]
+                               Summarize recent local broker sessions
   permit inspect [--demo] SERVICE OPERATION [OPTIONS]
                                Run one filtered read and print JSON
   permit policy --region NAME  Print an IAM policy template for review
   permit local [--demo] codex|claude|sh [task]
+  permit shell-init --local [--demo]
+                               Print Bash/Zsh functions for native sessions
 
 Try  permit console --demo  or  permit inspect --demo ecs list-clusters
 Live reads require macOS and a trusted AWS CLI v2 profile.
@@ -90,6 +94,30 @@ func clusterLabel(cluster string) string {
 		return "listing only"
 	case "*":
 		return "all clusters"
+	default:
+		return cluster
+	}
+}
+
+// Keep the stored representation stable. Older checkouts use an empty
+// cluster for listing only. Only new operator input defaults to all.
+func localCluster(input string) string {
+	switch input {
+	case "":
+		return "*"
+	case "-":
+		return ""
+	default:
+		return input
+	}
+}
+
+func clusterInput(cluster string) string {
+	switch cluster {
+	case "":
+		return "-"
+	case "*":
+		return ""
 	default:
 		return cluster
 	}
@@ -167,19 +195,23 @@ func openBroker(ctx context.Context, home string, s scope, offline bool) (broker
 	return broker{s, s.hostReader(ctx, home, cli)}, nil
 }
 
-func inspect(ctx context.Context, home string, s scope, offline bool, args []string) ([]byte, error) {
+func inspect(ctx context.Context, home string, s scope, offline bool, args []string, j *journal) ([]byte, error) {
 	// Reject invalid input before invoking even the version probe.
 	if offline {
 		s = demoScope
 	}
-	if _, err := s.authorize(args); err != nil {
+	cmd, err := s.command(args)
+	if recordErr := j.decision(args, err); recordErr != nil {
+		return nil, recordErr
+	}
+	if err != nil {
 		return nil, err
 	}
 	b, err := openBroker(ctx, home, s, offline)
 	if err != nil {
-		return nil, err
+		return j.outcome(nil, err)
 	}
-	return b.execute(args)
+	return j.outcome(b.runApproved(cmd))
 }
 
 func doctor(w io.Writer, home string, s scope, offline bool) error {
@@ -204,7 +236,7 @@ func doctor(w io.Writer, home string, s scope, offline bool) error {
 		}
 	}
 	fmt.Fprintln(w, "  PASS  write, secret, object and profile override denied locally")
-	if _, err := inspect(context.Background(), home, s, offline, []string{"sts", "get-caller-identity"}); err != nil {
+	if _, err := inspect(context.Background(), home, s, offline, []string{"sts", "get-caller-identity"}, nil); err != nil {
 		return err
 	}
 	fmt.Fprintln(w, "  PASS  account matched · IAM permissions and agent isolation unverified")
@@ -247,14 +279,29 @@ func workspaceCommand(args []string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		s, err = settings(home, cwd, nil)
+		if command == "setup" {
+			s, err = settings(home, cwd, nil)
+		} else {
+			s, err = launchScope(home, cwd)
+		}
 		if err != nil && !(ui && errors.Is(err, errNoSettings)) {
 			return err
 		}
 	}
 	switch command {
 	case "inspect":
-		data, err := inspect(context.Background(), home, s, offline, args)
+		var j *journal
+		if !offline {
+			var err error
+			j, err = startJournal(home, cwd, "inspect", s, false)
+			if err != nil {
+				return err
+			}
+		}
+		data, err := inspect(context.Background(), home, s, offline, args, j)
+		if closeErr := j.close(err != nil); closeErr != nil {
+			return closeErr
+		}
 		if err != nil {
 			return err
 		}

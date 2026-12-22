@@ -281,6 +281,13 @@ esac
 	if !strings.Contains(screen, "primary") || !strings.Contains(screen, "Partial result") || strings.Contains(screen, "hidden") {
 		t.Fatal(screen)
 	}
+	if err := c.journal.close(false); err != nil {
+		t.Fatal(err)
+	}
+	r := readSessions(t, home, false)
+	if len(r.Sessions) != 1 || r.Sessions[0].Partial != 1 || r.Sessions[0].Reads != 1 || r.Sessions[0].Agent != "console" {
+		t.Fatal(r)
+	}
 }
 
 func TestCommandEditing(t *testing.T) {
