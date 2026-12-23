@@ -88,9 +88,16 @@ func (h kubeHostCLI) invoke(ctx context.Context, files []string, snapshot []byte
 		cmd.Env = append(cmd.Env, "KUBECONFIG="+strings.Join(files, string(os.PathListSeparator)))
 	}
 	cmd.WaitDelay = time.Second
-	var out limitedOutput
+	var out, diagnostic limitedOutput
+	write := slices.Contains(args, "patch")
+	if write {
+		cmd.Stderr = &diagnostic
+	}
 	cmd.Stdout = &out
-	if cmd.Run() != nil {
+	if err := cmd.Run(); err != nil {
+		if write && ctx.Err() == nil && rejectedWrite(err, &out, &diagnostic, false) {
+			return nil, errWriteRejected
+		}
 		return nil, errKubeRead
 	}
 	return out.buf.Bytes(), nil
@@ -144,12 +151,7 @@ func kubeSource(home, cwd, path string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Size() <= maxOutput
 }
 
-func openKube(ctx context.Context, home, cwd string, g kubeGrant) (*kubeSession, error) {
-	exe, err := exec.LookPath("kubectl")
-	if err != nil || !slices.Contains(kubectlPaths, exe) {
-		return nil, errors.New("Expected a trusted kubectl at /opt/homebrew/bin/kubectl or /usr/local/bin/kubectl")
-	}
-	h := kubeHostCLI{home, exe}
+func kubePaths(home string) ([]string, error) {
 	paths := append([]string{filepath.Join(home, ".kube"), filepath.Join(home, ".kube", "config")}, kubectlPaths...)
 	// Protect additional active configs even when reusing an older grant.
 	for _, path := range filepath.SplitList(os.Getenv("KUBECONFIG")) {
@@ -161,7 +163,17 @@ func openKube(ctx context.Context, home, cwd string, g kubeGrant) (*kubeSession,
 			paths = append(paths, abs)
 		}
 	}
-	if len(g.ConfigFiles) == 0 {
+	return paths, nil
+}
+
+func openKube(ctx context.Context, home, cwd string, g kubeGrant) (*kubeSession, error) {
+	exe, err := exec.LookPath("kubectl")
+	if err != nil || !slices.Contains(kubectlPaths, exe) {
+		return nil, errors.New("Expected a trusted kubectl at /opt/homebrew/bin/kubectl or /usr/local/bin/kubectl")
+	}
+	h := kubeHostCLI{home, exe}
+	paths, err := kubePaths(home)
+	if err != nil || len(g.ConfigFiles) == 0 {
 		return nil, errKubeConfig
 	}
 	for _, path := range g.ConfigFiles {
@@ -211,6 +223,24 @@ func openKube(ctx context.Context, home, cwd string, g kubeGrant) (*kubeSession,
 		// Use precisely the verified bytes. No context lookup between
 		// validation and execution. All URLs are built by the host parser.
 		return h.invoke(ctx, nil, raw, "--kubeconfig=/dev/stdin", "--context="+g.Context, "--request-timeout=12s", "get", "--raw="+path)
+	}
+	k.patch = func(ctx context.Context, name string, patch []byte) ([]byte, error) {
+		raw, _, err := h.snapshot(ctx, g)
+		if err != nil && !errors.Is(err, errKubeChanged) {
+			return nil, errChangeState
+		}
+		if err != nil || !k.current() || !kubeName(name) || ctx.Err() != nil {
+			return nil, errDrift
+		}
+		data, err := h.invoke(ctx, nil, raw, "--kubeconfig=/dev/stdin", "--context="+g.Context, "--namespace="+g.Namespace,
+			"--request-timeout=12s", "patch", "deployments.v1.apps", name, "--type=json", "--patch="+string(patch), "-o", "json")
+		if errors.Is(err, errWriteRejected) {
+			return nil, errWriteRejected
+		}
+		if err != nil {
+			return nil, errUnconfirmed
+		}
+		return data, nil
 	}
 	return k, nil
 }

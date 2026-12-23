@@ -1,6 +1,6 @@
 # Permit roadmap and handoff
 
-Updated 2026-12-22. The milestones below are a proposed sequence.
+Updated 2026-12-23. The milestones below are a proposed sequence.
 See [DESIGN.md](DESIGN.md) for product decisions and
 release gates and [README.md](README.md) for what works now.
 
@@ -22,6 +22,17 @@ is a hosted conversation with each agent using synthetic ECS data, with
 explicit operator consent for the model calls. Check fresh and resumed
 sessions, automatic correction of malformed reads and continued independent
 work after a policy refusal.
+
+## Combined change review
+
+The [change session](README.md#approved-change-sets-on-macos) supports
+asynchronous approval for Kubernetes Deployments and ECS services together.
+Local tests use the AWS CLI and kubectl against loopback servers with
+synthetic data, and the three native sandbox profiles. They cover direct write
+denials, review isolation, drift, replay, partial execution, automatic
+restoration and manual rollback after a lost response. Next, check
+operator comprehension and rollout verification on disposable infrastructure
+with explicit authorization. Live writes and production IAM remain unverified.
 
 ## Observer work
 
@@ -65,7 +76,7 @@ adding credential management to validate this.
 | --- | --- | --- |
 | 0.2 Protect | Native sandbox, independent audit writer, secret filtering | Agent cannot alter prior records. Disk-full and crash tests fail safely. |
 | 0.3 Authorize | AWS request mediation, presets and explicit scope | CLI and SDK tests demonstrate what is enforced, including denied operations. |
-| 0.4 Review | Grouped plans, asynchronous decisions and retries | Changes match the approved plan. Unrelated work can continue. |
+| 0.4 Review | Grouped plans, asynchronous decisions and recovery | Changes match the approved plan. Unrelated work can continue. |
 | 0.5 Understand | Cost estimates, recovery checks, policy recommendations | Show assumptions and unknowns. Measure unnecessary prompts and overrides. |
 
 The broader goal is safe delegation across cloud infrastructure, Kubernetes,

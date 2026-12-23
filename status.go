@@ -30,6 +30,8 @@ type sessionSummary struct {
 	Last     time.Time     `json:"last"`
 	State    string        `json:"state"`
 	Reads    int           `json:"reads"`
+	Writes   int           `json:"writes,omitempty"`
+	Restores int           `json:"restores,omitempty"`
 	Blocked  int           `json:"blocked"`
 	Invalid  int           `json:"invalid"`
 	Failed   int           `json:"failed"`
@@ -60,12 +62,20 @@ func (s *sessionSummary) add(key, result string, timeline bool) {
 }
 
 func (i sessionInfo) valid() bool {
-	if i.Provider == "kubectl" {
-		return slices.Contains([]string{"codex", "claude", "sh"}, i.Agent) && namePattern.MatchString(i.Project) && i.Account == "" && i.Region == ""
+	if !namePattern.MatchString(i.Project) {
+		return false
 	}
-	return i.Provider == "" && slices.Contains([]string{"codex", "claude", "sh", "console", "inspect"}, i.Agent) &&
-		namePattern.MatchString(i.Project) && len(i.Account) == 4 && accountID.MatchString("00000000"+i.Account) &&
-		len(i.Region) <= 64 && regionName.MatchString(i.Region)
+	aws := len(i.Account) == 4 && accountID.MatchString("00000000"+i.Account) && len(i.Region) <= 64 && regionName.MatchString(i.Region)
+	local := i.Account == "" && i.Region == ""
+	switch i.Provider {
+	case "kubectl":
+		return local && slices.Contains(launchers, i.Agent)
+	case "changes":
+		return (local || aws) && slices.Contains(launchers, i.Agent)
+	case "":
+		return aws && (slices.Contains(launchers, i.Agent) || i.Agent == "console" || i.Agent == "inspect")
+	}
+	return false
 }
 
 // Parse a bounded line at a time. Never render unvalidated strings from disk.
@@ -83,10 +93,11 @@ func summarize(f *os.File, timeline bool) (sessionSummary, error) {
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 2048), 4096)
 	pending := ""
+	inFlight := map[string]string{}
 	ended := false
 	for scanner.Scan() {
 		var e event
-		if ended || json.Unmarshal(scanner.Bytes(), &e) != nil || e.At.IsZero() {
+		if json.Unmarshal(scanner.Bytes(), &e) != nil || e.At.IsZero() || ended && (e.Kind != "change" || e.Change == nil || e.Change.Manual == "") {
 			if s.Start.IsZero() {
 				return s, errHistory
 			}
@@ -102,12 +113,51 @@ func summarize(f *os.File, timeline bool) (sessionSummary, error) {
 			s.sessionInfo = *e.Session
 			continue
 		}
+		// Approval events can be interleaved with an unrelated broker read.
+		if e.Kind == "change" {
+			if s.Provider != "changes" || e.Change == nil || !e.Change.valid() {
+				return s, errHistory
+			}
+			a := *e.Change
+			label := a.label()
+			switch a.State {
+			case "pending", "waiting":
+				inFlight[label] = "cancelled"
+			case "approved":
+				inFlight[label] = "interrupted"
+			case "applying":
+				inFlight[label] = "unconfirmed"
+			case "rolling_back":
+				inFlight[label] = "interrupted"
+				if a.Step > 0 {
+					inFlight[label] = "rollback_unconfirmed"
+				}
+			case "applied", "rolled_back", "count_restored":
+				if a.Step > 0 {
+					s.Writes++
+					if a.State != "applied" {
+						s.Restores++
+					}
+				}
+				delete(inFlight, label)
+			default:
+				delete(inFlight, label)
+			}
+			state := a.State
+			if a.Manual != "" && a.Step == 0 && state == "rolling_back" {
+				state = "manual rollback"
+			}
+			s.add(label, state, timeline)
+			continue
+		}
 		if pending != "" {
 			if e.Kind != "ok" && e.Kind != "failed" {
 				return s, errHistory
 			}
 			if e.Kind == "ok" {
-				s.Reads++
+				if !strings.HasPrefix(pending, "changes ") {
+					s.Reads++
+				}
 				if e.Partial {
 					s.Partial++
 				}
@@ -147,6 +197,11 @@ func summarize(f *os.File, timeline bool) (sessionSummary, error) {
 	if s.Start.IsZero() || scanner.Err() != nil {
 		return s, errHistory
 	}
+	if !active {
+		for label, result := range inFlight {
+			s.add(label, result, timeline)
+		}
+	}
 	if pending != "" {
 		result := "unconfirmed"
 		if active {
@@ -158,6 +213,10 @@ func summarize(f *os.File, timeline bool) (sessionSummary, error) {
 }
 
 func readActivity(home string, since time.Time, timeline bool) (activityReport, error) {
+	return matchingActivity(home, since, timeline, "")
+}
+
+func matchingActivity(home string, since time.Time, timeline bool, change string) (activityReport, error) {
 	r := activityReport{Since: since.UTC(), Sessions: []sessionSummary{}}
 	dir, err := historyDir(home, false)
 	if err != nil || dir == "" {
@@ -182,6 +241,10 @@ func readActivity(home string, since time.Time, timeline bool) (activityReport, 
 		f, err := openJournal(filepath.Join(dir, e.Name()))
 		if err != nil {
 			r.Unreadable++
+			continue
+		}
+		if change != "" && !containsChange(f, change) {
+			f.Close()
 			continue
 		}
 		s, err := summarize(f, timeline)
@@ -220,9 +283,20 @@ func (r activityReport) text() string {
 		mode := "…" + s.Account + " " + s.Region
 		if s.Provider == "kubectl" {
 			mode = "Kubernetes"
+		} else if s.Provider == "changes" {
+			mode = "Change sets"
+			if s.Account != "" {
+				mode += " · …" + s.Account + " " + s.Region
+			}
 		}
 		fmt.Fprintf(&out, "\n%s  %s · %s · %s · %s\n", s.Last.Format("02 Jan 15:04"), labels[s.Agent], s.Project, mode, s.State)
 		fmt.Fprintf(&out, "  %s · %d blocked", quantity(s.Reads, "read"), s.Blocked)
+		if s.Provider == "changes" {
+			fmt.Fprintf(&out, " · %s accepted", quantity(s.Writes, "write"))
+			if s.Restores > 0 {
+				fmt.Fprintf(&out, " including %s", quantity(s.Restores, "restore"))
+			}
+		}
 		if s.Invalid > 0 {
 			fmt.Fprintf(&out, " · %d invalid", s.Invalid)
 		}

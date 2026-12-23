@@ -21,7 +21,7 @@ import (
 // interprets requests as permissions. A modified client gets the same checks.
 type broker struct {
 	scope
-	read reader
+	call reader
 }
 
 func (b broker) execute(args []string) ([]byte, error) {
@@ -49,6 +49,7 @@ func (b broker) runApproved(cmd []string) ([]byte, error) {
 
 var roleIDPattern = regexp.MustCompile(`^AROA[A-Z0-9]{12,60}$`)
 var roleNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_+=,.@-]{1,64}$`)
+var errRoleChanged = errors.New("Permit stopped: unexpected AWS role. Check the profile outside Permit")
 
 type verifiedRole struct{ id, name string }
 
@@ -58,7 +59,7 @@ func (b broker) verifyIdentity() (verifiedRole, error) {
 	if err := b.validateLocal(); err != nil {
 		return verifiedRole{}, err
 	}
-	data, err := b.read("sts", "get-caller-identity")
+	data, err := b.call("sts", "get-caller-identity")
 	if err != nil {
 		return verifiedRole{}, err
 	}
@@ -76,7 +77,7 @@ func (b broker) verifyIdentity() (verifiedRole, error) {
 		role = verifiedRole{unique, name}
 	}
 	if b.RoleID != "" && b.RoleID != role.id {
-		return verifiedRole{}, errors.New("Permit stopped: unexpected AWS role. Check the profile outside Permit")
+		return verifiedRole{}, errRoleChanged
 	}
 	return role, nil
 }
@@ -89,7 +90,7 @@ func (b broker) checkedRead(cmd []string) ([]byte, error) {
 	if cmd[0] == "sts" {
 		return json.Marshal(map[string]string{"Account": b.Account})
 	}
-	data, err := b.read(cmd...)
+	data, err := b.call(cmd...)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (w *limitedOutput) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-func (s scope) hostReader(ctx context.Context, home, cli string) reader {
+func (s scope) hostCLI(ctx context.Context, home, cli string) reader {
 	return func(args ...string) ([]byte, error) {
 		c, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
@@ -124,10 +125,20 @@ func (s scope) hostReader(ctx context.Context, home, cli string) reader {
 		cmd := exec.CommandContext(c, cli, append(fixed, args...)...)
 		cmd.Dir = home
 		cmd.Env = hostEnv(home)
+		var diagnostic limitedOutput
+		write := args[0] == "ecs" && args[1] == "update-service"
+		if write {
+			// A lost response to a forced deployment must never cause a retry.
+			cmd.Env = append(cmd.Env, "AWS_MAX_ATTEMPTS=1")
+			cmd.Stderr = &diagnostic
+		}
 		var out limitedOutput
 		cmd.Stdout = &out
 		cmd.WaitDelay = time.Second
 		if err := cmd.Run(); err != nil {
+			if write && c.Err() == nil && rejectedWrite(err, &out, &diagnostic, true) {
+				return nil, errWriteRejected
+			}
 			return nil, fmt.Errorf("AWS %s %s failed. Check host login, permissions, timeout or response size", args[0], args[1])
 		}
 		return out.buf.Bytes(), nil
@@ -144,7 +155,8 @@ type request struct {
 type reply struct {
 	Data    json.RawMessage
 	Error   string
-	Problem *requestError `json:",omitempty"`
+	Problem *requestError  `json:",omitempty"`
+	Notices []changeNotice `json:",omitempty"`
 }
 
 var requestName = regexp.MustCompile(`^request-[0-9]+\.json$`)
@@ -200,6 +212,7 @@ func (handle requestHandler) process(dir *os.Root, name string, log io.Writer, j
 			res = reply{Data: data}
 		}
 		action := actionName(req.Args)
+		res.Notices = j.takeNotices(req.Args)
 		status := "ok"
 		if err != nil {
 			status = "failed"
@@ -255,6 +268,9 @@ func sendRequest(dir string, cmd []string, format presentation, w io.Writer) err
 	defer os.Remove(path)
 	defer os.Remove(path + ".reply")
 	timeout := 90 * time.Second
+	if len(cmd) == 3 && cmd[0] == "changes" && cmd[1] == "propose" {
+		timeout = 5 * time.Minute
+	}
 	if len(cmd) == 3 && (cmd[0] == "redshift" || cmd[0] == "mysql") && cmd[1] == "query" {
 		// Allow for queueing (45s), four AWS calls (20s each) and
 		// the bounded database session (40s) before discarding a reply.
@@ -279,6 +295,9 @@ func sendRequest(dir string, cmd []string, format presentation, w io.Writer) err
 		var res reply
 		if json.Unmarshal(raw, &res) != nil {
 			return unavailable
+		}
+		for _, notice := range res.Notices {
+			notice.print(os.Stderr)
 		}
 		if res.Problem != nil {
 			return res.Problem
@@ -397,6 +416,16 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 		}
 	}
 	reads := availableReads(cluster)
+	if hasScope && os.Getenv("PERMIT_MODE") == "changes" {
+		if cluster == "" {
+			return policyError("No ECS scope. Use permit changes scope")
+		}
+		for key := range reads {
+			if !changeAWSRead(key) {
+				delete(reads, key)
+			}
+		}
+	}
 	if len(args) == 3 {
 		key := args[0] + " " + args[1]
 		op, ok := reads[key]

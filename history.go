@@ -4,20 +4,27 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 )
 
 // One host-written file per native session inside the protected settings
 // directory. The writer holds an advisory lock until the session ends.
-// Each broker is serial, so an allowed decision has at most one pending result.
+// The serial request handler and the independent approval worker serialize
+// their appends. Only one ordinary read can have a pending result.
 type journal struct {
-	file *os.File
-	err  error
+	mu           sync.Mutex
+	file         *os.File
+	err          error
+	notify       bool
+	noticeOffset int64
 }
 
 type sessionInfo struct {
@@ -37,10 +44,14 @@ type event struct {
 	Action   string       `json:"action,omitempty"`
 	Partial  bool         `json:"partial,omitempty"`
 	Services int          `json:"services,omitempty"`
+	Change   *changeAudit `json:"change,omitempty"`
 }
 
 var errHistory = errors.New("Permit stopped · cannot record activity. Check free space and permissions in ~/Library/Application Support/Permit")
 var journalName = regexp.MustCompile(`^session-[0-9]+\.jsonl$`)
+var recoveryName = regexp.MustCompile(`^(session-[0-9]+\.jsonl)\.(cs-[a-z2-7]{16})\.json$`)
+
+const historyLifetime = 30 * 24 * time.Hour
 
 func historyDir(home string, create bool) (string, error) {
 	base := settingsDir(home)
@@ -83,8 +94,10 @@ func pruneHistory(dir string, cutoff time.Time, budget int64) error {
 		return errHistory
 	}
 	var files []os.FileInfo
+	attachments := map[string][]os.FileInfo{}
 	for _, entry := range entries {
-		if !journalName.MatchString(entry.Name()) || !entry.Type().IsRegular() {
+		match := recoveryName.FindStringSubmatch(entry.Name())
+		if !entry.Type().IsRegular() || match == nil && !journalName.MatchString(entry.Name()) {
 			continue
 		}
 		st, err := entry.Info()
@@ -94,12 +107,28 @@ func pruneHistory(dir string, cutoff time.Time, budget int64) error {
 		if err != nil {
 			return errHistory
 		}
-		files = append(files, st)
+		if match != nil {
+			attachments[match[1]] = append(attachments[match[1]], st)
+		} else {
+			files = append(files, st)
+		}
 	}
 	slices.SortFunc(files, func(a, b os.FileInfo) int { return b.ModTime().Compare(a.ModTime()) })
 	for _, st := range files {
 		budget -= st.Size()
+		records := attachments[st.Name()]
+		delete(attachments, st.Name())
+		for _, record := range records {
+			budget -= record.Size()
+		}
 		if budget >= 0 && !st.ModTime().Before(cutoff) {
+			for _, record := range records {
+				if record.ModTime().Before(cutoff) {
+					if err := retireRecovery(dir, record); err != nil && !errors.Is(err, syscall.EWOULDBLOCK) {
+						return errHistory
+					}
+				}
+			}
 			continue
 		}
 		path := filepath.Join(dir, st.Name())
@@ -114,12 +143,29 @@ func pruneHistory(dir string, cutoff time.Time, budget int64) error {
 		if err == nil {
 			// A writer may have appended a result since the directory scan.
 			if now, e := f.Stat(); e == nil && os.SameFile(st, now) && now.ModTime().Equal(st.ModTime()) {
-				err = os.Remove(path)
+				for _, record := range records {
+					if err = retireRecovery(dir, record); err != nil {
+						break
+					}
+				}
+				if err == nil {
+					err = os.Remove(path)
+				}
 			}
 		}
 		f.Close()
 		if err != nil && !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, os.ErrNotExist) {
 			return errHistory
+		}
+	}
+	for name, records := range attachments {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			continue
+		}
+		for _, record := range records {
+			if err := retireRecovery(dir, record); err != nil && !errors.Is(err, syscall.EWOULDBLOCK) {
+				return errHistory
+			}
 		}
 	}
 	return nil
@@ -134,14 +180,17 @@ func openSessionJournal(home, cwd string, info sessionInfo) (*journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = pruneHistory(dir, time.Now().Add(-30*24*time.Hour), 1<<30); err != nil {
+	if err = pruneHistory(dir, time.Now().Add(-historyLifetime), 1<<30); err != nil {
 		return nil, err
 	}
-	f, err := os.CreateTemp(dir, "session-*.jsonl")
+	// A separate host terminal can append reviewed recovery events even
+	// while the broker is active. Each record is one append-only write.
+	path := filepath.Join(dir, fmt.Sprintf("session-%d.jsonl", rand.Uint64()))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, errHistory
 	}
-	j := &journal{file: f}
+	j := &journal{file: f, notify: info.Provider == "changes"}
 	project := filepath.Base(cwd)
 	if !namePattern.MatchString(project) {
 		project = "checkout"
@@ -159,6 +208,8 @@ func (j *journal) append(e event) error {
 	if j == nil {
 		return nil
 	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if j.err != nil {
 		return j.err
 	}

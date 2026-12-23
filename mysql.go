@@ -97,7 +97,7 @@ func (g databaseGrant) resolveMySQL(b broker) (mysqlEndpoint, error) {
 	}
 	arn := "arn:aws:rds:" + g.AWS.Region + ":" + g.AWS.Account + ":"
 	if g.Cluster != "" {
-		raw, err := b.read("rds", "describe-db-clusters", "--db-cluster-identifier", g.Cluster)
+		raw, err := b.call("rds", "describe-db-clusters", "--db-cluster-identifier", g.Cluster)
 		if err != nil {
 			return target, err
 		}
@@ -119,7 +119,7 @@ func (g databaseGrant) resolveMySQL(b broker) (mysqlEndpoint, error) {
 		target = mysqlEndpoint{c.ReaderEndpoint, c.Port, c.DbClusterResourceId}
 	} else {
 		id := g.MySQL.Instance
-		raw, err := b.read("rds", "describe-db-instances", "--db-instance-identifier", id)
+		raw, err := b.call("rds", "describe-db-instances", "--db-instance-identifier", id)
 		if err != nil {
 			return target, err
 		}
@@ -175,7 +175,7 @@ func (g databaseGrant) mysqlConfig(b broker) (*mysql.Config, error) {
 		return nil, err
 	}
 	port := strconv.Itoa(int(target.Port))
-	raw, err := b.read("rds", "generate-db-auth-token", "--hostname", target.Address, "--port", port, "--username", g.DBUser)
+	raw, err := b.call("rds", "generate-db-auth-token", "--hostname", target.Address, "--port", port, "--username", g.DBUser)
 	if err != nil {
 		return nil, err
 	}

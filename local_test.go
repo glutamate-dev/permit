@@ -103,7 +103,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := broker{testScope, testScope.hostReader(context.Background(), home, path)}
+	b := broker{testScope, testScope.hostCLI(context.Background(), home, path)}
 	out, err := b.execute(strings.Fields("ecs list-services --cluster demo"))
 	if err != nil || strings.Contains(string(out), "hidden") || !strings.Contains(string(out), "_permitTruncated") {
 		t.Fatal(string(out), err)

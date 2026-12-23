@@ -53,7 +53,7 @@ func (g databaseGrant) resolve(b broker) (warehouse, error) {
 	if _, err := b.verifyIdentity(); err != nil {
 		return warehouse{}, err
 	}
-	raw, err := b.read("redshift", "describe-clusters", "--cluster-identifier", g.Cluster)
+	raw, err := b.call("redshift", "describe-clusters", "--cluster-identifier", g.Cluster)
 	if err != nil {
 		return warehouse{}, err
 	}
@@ -83,7 +83,7 @@ func (g databaseGrant) credentials(b broker, w warehouse) (pq.Config, error) {
 		args[1] = "get-cluster-credentials"
 		args = append(args, "--db-user", g.DBUser, "--no-auto-create")
 	}
-	raw, err := b.read(args...)
+	raw, err := b.call(args...)
 	if err != nil {
 		return pq.Config{}, err
 	}

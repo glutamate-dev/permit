@@ -19,12 +19,13 @@ import (
 	"golang.org/x/term"
 )
 
-const consoleUsage = `Permit  ·  Scoped reads for coding agents
+const consoleUsage = `Permit  ·  Scoped reads and approved changes for coding agents
 
   permit                       Open the console in a terminal
   permit console               Browse reads, launch agents and review activity
   permit setup                 Reuse a saved AWS scope or configure a new one
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
+  permit changes help          Propose and review Kubernetes and ECS changes
   permit kubectl help          Inspect workloads and opt into bounded pod logs
   permit mysql help            Delegate SELECTs on RDS or Aurora MySQL
   permit redshift help         Delegate bounded analytics on a provisioned cluster
@@ -40,7 +41,7 @@ const consoleUsage = `Permit  ·  Scoped reads for coding agents
                                Print Bash/Zsh functions for native sessions
 
 Native reads require macOS and a trusted kubectl context or AWS CLI v2 profile.
-Only requests sent to Permit are mediated. Use independent read-only permissions.
+Only requests sent to Permit are mediated. Restrict host permissions independently.
 `
 
 var errNoSettings = errors.New("no AWS scope for this directory. Run permit setup")
@@ -191,7 +192,7 @@ func openBroker(ctx context.Context, home string, s scope) (broker, error) {
 	if err != nil || !strings.HasPrefix(version, "aws-cli/2.") {
 		return broker{}, errors.New("could not verify AWS CLI v2")
 	}
-	return broker{s, s.hostReader(ctx, home, cli)}, nil
+	return broker{s, s.hostCLI(ctx, home, cli)}, nil
 }
 
 func inspect(ctx context.Context, home string, s scope, args []string, j *journal) ([]byte, error) {

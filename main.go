@@ -139,6 +139,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "changes":
+		return changesCommand(args[1:], os.Stdin, os.Stdout)
 	case "kubectl":
 		return kubeCommand(args[1:], os.Stdout)
 	case "redshift", "mysql":

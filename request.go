@@ -44,7 +44,9 @@ func knownAction(key string) bool {
 		return true
 	}
 	switch key {
-	case "kubectl scope", "kubectl get", "kubectl logs", "kubectl describe",
+	case "changes propose", "changes status", "changes scope", "changes review", "changes approve", "changes reject", "changes rollback":
+		return true
+	case "kubectl scope", "kubectl get", "kubectl logs", "kubectl describe", "kubectl patch",
 		"kubectl exec", "kubectl apply", "kubectl delete",
 		"mysql query", "mysql scope", "redshift query", "redshift scope",
 		summaryKey, "ecs update-service", "ecs delete-service", "ecs run-task",

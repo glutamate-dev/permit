@@ -1,4 +1,4 @@
-# Permit decisions · 2026-12-22
+# Permit decisions · 2026-12-23
 
 Help developers understand, approve and audit what coding agents do.
 Start with Claude Code and Codex CLI on macOS and AWS. A developer should
@@ -26,7 +26,8 @@ retention and independent integrity evidence are potential paid features.
    groups of changes as plans. Bind approvals to the session, exact operations
    and relevant state. Return pending decisions without blocking unrelated
    work. Distinguish final refusals from retryable decisions. Provide reasons,
-   constraints and optional developer feedback. No live writes in the prototype.
+   constraints and optional developer feedback. Limit writes to explicit
+   change sessions and require separate host approval for every plan.
 
 Later goals include estimating provisioning, recurring and usage costs,
 checking recovery and security constraints and adding other service providers.
@@ -74,6 +75,19 @@ Setup and login checks, client-side presentation and other programs are
 outside this record. The local writer prunes closed sessions on startup
 using the proposed age and size defaults. Same-user tamper resistance,
 configurable retention and independent evidence remain open.
+
+[Change sessions](README.md#approved-change-sets-on-macos) accept bounded
+scale, restart and version proposals for Kubernetes Deployments and ECS
+services. One operator decision covers the ordered set across providers.
+The host holds an immutable plan in memory and publishes a private preview.
+It accepts a matching decision only while that session is alive. Before
+each dispatch it verifies the target and records the intended operation.
+Kubernetes tests identity and version in the patch. ECS can race between
+inspection and update. Track API acceptance separately from rollout health.
+The original review includes conditional restoration of confirmed changes
+in reverse order after a rejected write or stale target. Uncertain replies
+stop all writes. Manual recovery requires a fresh host review of the live
+targets and the original plan retained alongside the session history.
 
 The current Docker experiment still uses projected data. It cannot establish
 which records the agent consumed. The offline observer reads selected JSONL

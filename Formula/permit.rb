@@ -1,5 +1,5 @@
 class Permit < Formula
-  desc "Delegate scoped AWS, Kubernetes and database reads to coding agents"
+  desc "Delegate scoped reads and review infrastructure changes by coding agents"
   homepage "https://github.com/glutamate-dev/permit"
   license "MIT"
   head "https://github.com/glutamate-dev/permit.git", branch: "main"
@@ -18,6 +18,9 @@ class Permit < Formula
   end
 
   test do
+    changes = shell_output("#{bin}/permit changes help")
+    assert_match "permit changes review", changes
+    assert_match "permit changes rollback", changes
     assert_match "permit kubectl save", shell_output("#{bin}/permit kubectl help")
     output = shell_output("#{bin}/permit policy --region eu-central-1")
     regional = JSON.parse(output).fetch("Statement").first

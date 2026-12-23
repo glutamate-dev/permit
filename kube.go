@@ -203,14 +203,20 @@ type kubeSession struct {
 	home      string
 	protected []string
 	read      func(context.Context, string) ([]byte, error)
+	patch     func(context.Context, string, []byte) ([]byte, error)
+}
+
+func (k *kubeSession) current() bool {
+	current, err := loadKube(k.home, k.grant.Name)
+	return err == nil && reflect.DeepEqual(k.grant, current)
 }
 
 func (k *kubeSession) handler(ctx context.Context) requestHandler {
 	return func(args []string, j *journal) ([]byte, error) {
 		g := k.grant
-		current, err := loadKube(k.home, g.Name)
 		var req kubeRequest
-		if err != nil || !reflect.DeepEqual(g, current) {
+		var err error
+		if !k.current() {
 			err = scopeError("Kubernetes grant revoked or changed. End this session")
 		} else {
 			req, err = g.parse(args)

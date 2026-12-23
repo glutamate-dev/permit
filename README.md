@@ -1,9 +1,11 @@
 # Permit
 
-Run Codex, Claude Code or Zsh with scoped reads on macOS. A separate host
-process uses your login, validates each request and returns limited results.
-Choose one workflow per session.
+Run Codex, Claude Code or Zsh on macOS with scoped reads and optional
+change proposals. A separate host process uses your login, checks each
+request and returns limited results. Choose a workflow per session.
 
+- [Approved change sets](#approved-change-sets-on-macos) · Review one ordered
+  plan for Kubernetes Deployments and ECS services while the agent keeps working.
 - [Kubernetes](#kubernetes-on-macos) · Inspect workloads and opt into bounded
   container logs in one namespace using an existing kubectl context.
 - [MySQL](#mysql-reads-on-macos) and [Redshift](#redshift-analytics-on-macos) ·
@@ -285,7 +287,11 @@ other tools changed infrastructure.
 Each private session file contains timestamps, launcher, a safe directory
 basename, provider or AWS account suffix and region, recognized operation names,
 decisions, outcomes and counts. Unknown actions are labeled `unknown`.
-Permit history excludes prompts, command arguments, response values and credentials.
+Change sessions also retain the set ID, plan and state fingerprints,
+ordered target names, operation types and outcomes. Activity events exclude
+prompts, raw arguments, image versions, reviewer feedback, response values
+and credentials. A [private recovery record](#manual-rollback) alongside
+the journal holds the approved plan, including versions.
 It syncs the decision before executing a broker read and the outcome before
 returning data. Recording failures stop protected reads. A pending read
 without a recorded outcome after interruption is marked `unconfirmed`.
@@ -295,7 +301,8 @@ History stays on this Mac and has no independent integrity guarantee.
 
 ### Local trust boundary
 
-Claude and Codex start without an STS check. If your AWS login expires,
+Ordinary AWS read sessions with Claude and Codex start without an STS check.
+If your AWS login expires,
 you can keep working and sign in again on the host without restarting the
 agent. The host constructs AWS CLI arguments from the allowlist and checks
 STS before each live service call and at live Zsh startup. STS and the service CLI
@@ -355,6 +362,178 @@ start a hosted conversation or call AWS.
 
 See the [design](DESIGN.md), [roadmap](ROADMAP.md), [local observer](#inspect-a-session-locally)
 and the separate [container experiment](#container-experiment).
+
+## Approved change sets on macOS
+
+Only `permit changes run` enables proposals. Ordinary sessions remain
+read-only. Even in a change session, the proxies refuse direct writes such
+as `kubectl patch` and `aws ecs update-service`. The host broker performs
+approved writes using your existing login. **Approval starts real changes.**
+
+### Start a session
+
+Choose either platform or both. Reuse a [Kubernetes grant](#kubernetes-on-macos)
+and a [saved AWS scope](#start-in-a-new-repository) as needed. For ECS, the
+checkout must have a pinned assumed role and permit the specific cluster.
+An all-clusters scope can be narrowed at launch. Listing-only access cannot.
+Replace the example names with yours.
+
+```sh
+permit changes run --kubectl web --ecs staging codex
+```
+
+For just one platform, use `permit changes run --kubectl web claude` or
+`permit changes run --ecs staging sh`. The agent can use the grant's
+Kubernetes reads and the selected ECS cluster's `list-services`,
+`describe-services` and `service-status` reads.
+
+### Propose from inside the session
+
+```sh
+permit changes scope
+permit changes propose <<'EOF'
+kube api replicas=3 image:web=registry.example.com/shop/web:v42
+ecs worker desired=4 task=worker:17
+kube events restart
+ecs scheduler restart
+EOF
+```
+
+Permit reads current state and returns a pending ID without waiting for
+approval. The agent can continue other work and check `permit changes status ID`
+for JSON results, rollback outcomes and reviewer feedback. Permit sends a
+short notice on stderr with the agent's next broker response. A status
+request for the same ID returns the result directly. An idle agent receives
+no injected prompts. Keep the session open. Closing it cancels pending proposals.
+
+- Use 1–8 distinct targets in application order, one per line. Each line
+  can scale, restart, deploy a version, or combine a count with either
+  rollout action. Omit unchanged counts and versions. Counts range from 0
+  to 100. **Zero stops every replica or task.**
+- For Kubernetes, name an existing container and keep its image repository.
+  Supply a version tag other than `latest` or use `@sha256:…` to pin content.
+  For ECS, select an active revision of the same family with unchanged task
+  and execution roles. Permit supports active replica services with a single
+  primary deployment and the ECS rolling controller.
+- Use `permit changes help` for the grammar. Each session allows four
+  outstanding sets and 32 sets total. A duplicate normally returns the
+  existing receipt. A revision, expired or stale plan, or pre-write failure
+  needs a fresh proposal and review.
+
+### Review in a separate host terminal
+
+Use your trusted Permit installation outside the agent session. Replace
+`ID` with the full `cs-…` value from the list.
+
+```sh
+permit changes list
+permit changes show ID
+permit changes review ID
+permit changes status ID
+```
+
+Check the workspace, session, identities, target order, counts, versions,
+warnings and **automatic rollback plan**. The interactive review shows the
+plan again. Type the displayed
+`approve` code to approve the **entire set once**, `reject` with optional
+feedback to decline, or `revise` followed by instructions for a new plan.
+Press Enter to defer. Feedback goes to the agent and may reach its model
+provider. Keep it free of secrets.
+
+Review the artifacts independently. New code can use the workload's existing
+permissions and secrets. Tags can move, including on restart. A task revision
+replaces the full definition. Permit shows container images and flags other
+changed fields while hiding their values. Check the actual commands, secret
+access, resource requests and costs before approving.
+
+### What the defaults protect
+
+The eight-target limit bounds the number of workloads affected by one
+decision. The 0–100 count range limits a single scale request, though
+zero can cause downtime and even one task can be costly. The 15-minute
+window starts when preparation begins and limits the lifetime of the
+approval, including automatic recovery. These are conservative starting
+values. They do not measure costs, workload criticality or rollout success.
+
+Permit binds approval to the session, exact plan and inspected state. It
+checks the whole set before the first write and each target again before
+its turn. A changed grant, role or relevant resource state can invalidate
+the plan. A Kubernetes [JSON Patch](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources)
+tests the Deployment UID and resource version in the same request.
+[ECS UpdateService](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html)
+has no equivalent condition. Concurrent changes can race the last check.
+
+### Automatic rollback
+
+**One approval covers the forward plan and the displayed recovery steps.**
+The set is not atomic. Permit never automatically retries a write. It stops
+the forward plan at the first failure.
+
+| What happened | What Permit does |
+| --- | --- |
+| A provider explicitly rejects a write or the next target is stale | Attempts to restore earlier confirmed changes in reverse order. |
+| A write times out, returns an unreadable reply or has an uncertain outcome | Sends no further writes. Leaves the set in place for manual verification. |
+| An earlier target has changed, access is unavailable or the inverse exceeds the limits | Skips that target and reports incomplete recovery. |
+| A recovery write has an uncertain result | Stops all further writes immediately. |
+| The approval expires, the session exits or recording fails | Stops authorization. Check the history for outstanding writes. |
+| A later rollout stalls or fails health checks | No automatic action. Check the workload and review a manual rollback. |
+
+Permit restores previous counts, image references and task definition
+revisions. Restarting containers, lost traffic, external side effects
+and charges cannot be undone. A combined scale and restart can restore
+only the count. Restoring a tag can run different code if the tag moved.
+Recovery can trigger a new rollout and can itself fail.
+
+An `applied` or `rolled_back` result confirms API acceptance only. Verify
+rollout health separately. The agent's status includes the forward state
+and a separate `rollback` field for each affected step. Review `partial`
+and `unconfirmed` results before taking further action. A server error
+alone does not establish a rejection. Permit recognizes selected explicit
+denials and treats unfamiliar CLI diagnostics as uncertain.
+
+### Manual rollback
+
+Use a trusted host terminal during or after the original session. The
+offline list shows sets with outstanding, potentially reversible writes.
+
+```sh
+permit changes list --recoverable
+permit changes status ID
+permit changes rollback ID
+```
+
+The rollback command checks the original workspace, current grants, identity
+and live targets. It shows the eligible changes and any skipped targets
+before asking for a fresh `rollback` code. Press Enter to cancel. A manual
+review has a fresh 15-minute window. Permit rechecks those same targets
+after confirmation. A previously uncertain write can be restored only if
+the target now matches the expected effect. This match cannot prove who
+made the change. Verify the actual incident before confirming.
+
+Kubernetes recovery checks the Deployment UID, generation and expected
+configuration, then tests the latest resource version in the patch. ECS
+recovery checks the service identity, desired count, task definition and
+deployment identity where known. The same ECS concurrency limitation applies.
+No command can restore a changed or replaced target by force.
+
+The [local trust boundary](#local-trust-boundary) applies. Pending reviews
+and decisions live in the protected Permit directory. They are removed at
+completion or normal exit. New change sessions prune expired review files
+after an interruption. Before writing, Permit keeps the approved plan
+privately beside its session journal for up to 30 days, subject to the 1 GiB
+history budget. It includes the workspace, grant or AWS scope, previous and
+requested counts and versions, and state fingerprints. It excludes credentials,
+raw manifests, environment values and reviewer feedback. A stored plan cannot
+restart execution or authorize recovery by itself. Permit syncs the decision
+and each dispatch to the journal before writing. Recording failures stop execution.
+
+Restrict the host login independently. For Kubernetes, allow API discovery
+and `get` and `patch` on intended `apps` Deployments. For ECS, review
+`ecs:DescribeServices`, `ecs:UpdateService`, `ecs:DescribeTaskDefinition`
+for revisions and any required `iam:PassRole` on specific roles. See the
+[AWS service permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).
+The `permit policy` template stays read-only. Permit does not grant IAM or
+Kubernetes permissions.
 
 ## Kubernetes on macOS
 
