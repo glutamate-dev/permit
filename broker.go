@@ -383,6 +383,13 @@ func (b broker) serviceStatus() ([]byte, error) {
 }
 
 func actionName(args []string) string {
+	if len(args) > 1 && args[0] == "kubectl" {
+		words, _, _ := kubeArgs(args)
+		if len(words) > 0 && knownAction("kubectl "+words[0]) {
+			return "kubectl " + words[0]
+		}
+		return "unknown"
+	}
 	if i := operationIndex(args); i >= 0 && i+2 <= len(args) {
 		if key := args[i] + " " + args[i+1]; knownAction(key) {
 			return key
@@ -396,8 +403,8 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 	cluster, offline := "*", false
 	hasScope := dir != "" && os.Getenv("PERMIT_SESSION") == dir
 	if hasScope {
-		if mode := os.Getenv("PERMIT_MODE"); mode == "redshift" || mode == "mysql" {
-			return policyError("Database session. Run permit " + mode + " help")
+		if mode := os.Getenv("PERMIT_MODE"); mode == "redshift" || mode == "mysql" || mode == "kubectl" {
+			return policyError("Scoped session. Run permit " + mode + " help")
 		}
 		cluster = os.Getenv("PERMIT_ECS_CLUSTER")
 		if cluster != "" && cluster != "*" && !simpleID.MatchString(cluster) {

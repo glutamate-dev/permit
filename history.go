@@ -21,11 +21,12 @@ type journal struct {
 }
 
 type sessionInfo struct {
-	Agent   string `json:"agent"`
-	Project string `json:"project"`
-	Account string `json:"accountSuffix"`
-	Region  string `json:"region"`
-	Demo    bool   `json:"demo"`
+	Provider string `json:"provider,omitempty"`
+	Agent    string `json:"agent"`
+	Project  string `json:"project"`
+	Account  string `json:"accountSuffix,omitempty"`
+	Region   string `json:"region,omitempty"`
+	Demo     bool   `json:"demo"`
 }
 
 type event struct {
@@ -124,6 +125,10 @@ func pruneHistory(dir string, cutoff time.Time, budget int64) error {
 }
 
 func startJournal(home, cwd, agent string, s scope, demo bool) (*journal, error) {
+	return openSessionJournal(home, cwd, sessionInfo{Agent: agent, Account: s.Account[8:], Region: s.Region, Demo: demo})
+}
+
+func openSessionJournal(home, cwd string, info sessionInfo) (*journal, error) {
 	dir, err := historyDir(home, true)
 	if err != nil {
 		return nil, err
@@ -140,8 +145,8 @@ func startJournal(home, cwd, agent string, s scope, demo bool) (*journal, error)
 	if !namePattern.MatchString(project) {
 		project = "checkout"
 	}
-	info := &sessionInfo{agent, project, s.Account[8:], s.Region, demo}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil || j.append(event{Kind: "start", Session: info}) != nil {
+	info.Project = project
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil || j.append(event{Kind: "start", Session: &info}) != nil {
 		f.Close()
 		return nil, errHistory
 	}

@@ -19,12 +19,13 @@ import (
 	"golang.org/x/term"
 )
 
-const consoleUsage = `Permit  ·  AWS metadata and database reads for coding agents
+const consoleUsage = `Permit  ·  Scoped reads for coding agents
 
   permit                       Open the console in a terminal
   permit console [--demo]      Browse reads, launch agents and review activity
   permit setup                 Reuse a saved AWS scope or configure a new one
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
+  permit kubectl help          Inspect workloads and opt into bounded pod logs
   permit mysql help            Delegate SELECTs on RDS or Aurora MySQL
   permit redshift help         Delegate bounded analytics on a provisioned cluster
   permit doctor [--demo]       Check tools, scope, identity and denial rules
@@ -39,8 +40,8 @@ const consoleUsage = `Permit  ·  AWS metadata and database reads for coding age
                                Print Bash/Zsh functions for native sessions
 
 Try  permit console --demo  or  permit inspect --demo ecs list-clusters
-Live reads require macOS and a trusted AWS CLI v2 profile.
-Only requests sent to Permit are mediated. Use a dedicated read-only role.
+Native reads require macOS and a trusted kubectl context or AWS CLI v2 profile.
+Only requests sent to Permit are mediated. Use independent read-only permissions.
 `
 
 var demoScope = scope{Profile: "demo", Account: "000000000000", Region: "eu-central-1", Cluster: "demo"}

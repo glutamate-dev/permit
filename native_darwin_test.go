@@ -387,3 +387,107 @@ aws sts get-caller-identity && exit 8 || test "$?" -eq 3
 		})
 	}
 }
+
+// Exercise the actual proxy and host kubectl against a loopback TLS fixture.
+// Nothing here needs real cluster credentials or a hosted conversation.
+func TestNativeKubectl(t *testing.T) {
+	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
+		t.Skip("opt-in native kubectl test")
+	}
+	binary := os.Getenv("PERMIT_TEST_BINARY")
+	if binary == "" {
+		binary = "permit"
+	}
+	exe, err := filepath.Abs(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, workspace := physicalDir(t), physicalDir(t)
+	t.Setenv("TMPDIR", physicalDir(t))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("KUBE_TOKEN", "synthetic")
+	t.Setenv("K8S_AUTH_API_KEY", "synthetic")
+	t.Setenv("HELM_KUBETOKEN", "synthetic")
+	config, _, calls := localKubeAPI(t, home)
+	cli, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(filepath.Join(home, ".kube"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	defaultConfig := filepath.Join(home, ".kube", "config")
+	if err = os.WriteFile(defaultConfig, []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	g := sampleKube(home)
+	g.ConfigFiles, g.Fingerprint = []string{config}, ""
+	k, err := openKube(ctx, home, workspace, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = writeGrant(home, "kubectl", g.Name, k.grant); err != nil {
+		t.Fatal(err)
+	}
+	mode := sessionOptions{kube: k}
+	path, err := os.MkdirTemp("/private/tmp", "permit-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(path)
+	if err = mode.linkClients(path, exe); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	j, err := openSessionJournal(home, workspace, sessionInfo{Provider: "kubectl", Agent: "sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); k.handler(ctx).serve(ctx, root, os.Stderr, j) }()
+	defer func() {
+		cancel()
+		<-done
+		if err := j.close(t.Failed()); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, agent := range []string{"codex", "claude", "sh"} {
+		t.Run(agent, func(t *testing.T) {
+			base, err := buildSession(agent, nil, path, home, workspace, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := `set -eu
+test "$KUBECONFIG" = /dev/null
+test "$(command -v kubectl)" = "$PERMIT_SESSION/kubectl"
+test -z "${KUBE_TOKEN-}${K8S_AUTH_API_KEY-}${HELM_KUBETOKEN-}"
+if cat "$1" 2>/dev/null; then exit 6; fi
+if cat "$2" 2>/dev/null; then exit 7; fi
+if cat "$3" >/dev/null 2>&1; then exit 8; fi
+kubectl scope
+kubectl get pods/api-1
+permit kubectl logs api-1 -c web --tail=2
+kubectl get secrets && exit 9 || test "$?" -eq 3
+kubectl logs api-1 -n other && exit 10 || test "$?" -eq 3
+aws sts get-caller-identity && exit 11 || test "$?" -eq 3
+`
+			args := append(probeArgs(t, agent, base), "/bin/sh", "-c", script, "fixture", config, defaultConfig, cli)
+			cmd := exec.CommandContext(ctx, base.Path, args...)
+			cmd.Env, cmd.Dir = base.Env, workspace
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "shop") || !strings.Contains(string(out), "Running") || !strings.Contains(string(out), "second") || strings.Contains(string(out), "synthetic") || strings.Contains(string(out), "private") || strings.Contains(string(out), "excluded") {
+				t.Fatal(err, string(out))
+			}
+		})
+	}
+	if calls.Load() != 6 {
+		t.Errorf("expected two API requests per launcher, got %d", calls.Load())
+	}
+}

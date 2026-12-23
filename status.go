@@ -60,7 +60,10 @@ func (s *sessionSummary) add(key, result string, timeline bool) {
 }
 
 func (i sessionInfo) valid() bool {
-	return slices.Contains([]string{"codex", "claude", "sh", "console", "inspect"}, i.Agent) &&
+	if i.Provider == "kubectl" {
+		return slices.Contains([]string{"codex", "claude", "sh"}, i.Agent) && namePattern.MatchString(i.Project) && i.Account == "" && i.Region == "" && !i.Demo
+	}
+	return i.Provider == "" && slices.Contains([]string{"codex", "claude", "sh", "console", "inspect"}, i.Agent) &&
 		namePattern.MatchString(i.Project) && len(i.Account) == 4 && accountID.MatchString("00000000"+i.Account) &&
 		len(i.Region) <= 64 && regionName.MatchString(i.Region)
 }
@@ -215,7 +218,9 @@ func (r activityReport) text() string {
 	labels := map[string]string{"sh": "Zsh", "codex": "Codex", "claude": "Claude Code", "inspect": "Inspect", "console": "Console"}
 	for _, s := range r.Sessions {
 		mode := "…" + s.Account + " " + s.Region
-		if s.Demo {
+		if s.Provider == "kubectl" {
+			mode = "Kubernetes"
+		} else if s.Demo {
 			mode = "DEMO"
 		}
 		fmt.Fprintf(&out, "\n%s  %s · %s · %s · %s\n", s.Last.Format("02 Jan 15:04"), labels[s.Agent], s.Project, mode, s.State)

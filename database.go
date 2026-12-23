@@ -9,12 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -73,8 +71,6 @@ var clusterID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 var hostLabel = regexp.MustCompile(`^[a-z0-9]{1,63}$`)
 var errDB = errors.New("Database read failed. Check host connectivity, IAM login, database grants, query types and timeout")
 var errResult = errors.New("Database result exceeded bounds or contained unsupported data")
-var grantName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
-var errGrant = errors.New("expected a private, valid database grant. Check the name and permissions")
 
 func (k databaseKind) command(args []string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 || slices.Contains([]string{"help", "--help", "-h"}, args[0]) {
@@ -230,36 +226,17 @@ func (k databaseKind) parseGrant(name string, s scope, args []string) (databaseG
 	return g, nil
 }
 
-// Grants are independent of checkout discovery. Never replace a grant used
-// elsewhere under the same name.
 func (k databaseKind) grantPath(home, name string) (string, error) {
-	dir := settingsDir(home)
-	st, err := os.Lstat(dir)
-	if !grantName.MatchString(name) || err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-		return "", errGrant
-	}
-	return filepath.Join(dir, string(k)+"-"+name+".json"), nil
+	return grantFile(home, string(k), name)
 }
 
 func (k databaseKind) listGrants(home string, w io.Writer) error {
-	dir := settingsDir(home)
-	st, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-		return errGrant
-	}
-	entries, err := os.ReadDir(dir)
+	names, err := grantNames(home, string(k))
 	if err != nil {
-		return errGrant
+		return err
 	}
-	for _, e := range entries {
-		name, ok := strings.CutPrefix(e.Name(), string(k)+"-")
-		if !ok || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		g, err := k.loadGrant(home, strings.TrimSuffix(name, ".json"))
+	for _, name := range names {
+		g, err := k.loadGrant(home, name)
 		if err != nil {
 			continue
 		}
@@ -292,46 +269,15 @@ func (g databaseGrant) pinned() bool {
 }
 
 func saveGrant(home string, g databaseGrant) error {
-	path, err := g.kind().grantPath(home, g.Name)
-	if err != nil || !g.pinned() {
+	if !g.pinned() {
 		return errGrant
 	}
-	data, err := json.Marshal(g)
-	if err != nil || len(data) > 65536 {
-		return errGrant
-	}
-	tmp, err := os.CreateTemp(settingsDir(home), "grant-")
-	if err != nil {
-		return errGrant
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(data)
-	if tmp.Close() != nil || err != nil {
-		return errGrant
-	}
-	if err = os.Link(tmp.Name(), path); errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("Grant already exists. Review it with permit %s show or choose a new name", g.kind())
-	}
-	return err
+	return writeGrant(home, string(g.kind()), g.Name, g)
 }
 
 func (k databaseKind) loadGrant(home, name string) (databaseGrant, error) {
-	path, err := k.grantPath(home, name)
-	if err != nil {
-		return databaseGrant{}, err
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return databaseGrant{}, errGrant
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
-		return databaseGrant{}, errGrant
-	}
-	data, err := io.ReadAll(io.LimitReader(f, 65537))
 	var g databaseGrant
-	if err != nil || len(data) > 65536 || json.Unmarshal(data, &g) != nil || g.Name != name || g.kind() != k || !g.pinned() {
+	if readGrant(home, string(k), name, &g) != nil || g.Name != name || g.kind() != k || !g.pinned() {
 		return databaseGrant{}, errGrant
 	}
 	return g, nil

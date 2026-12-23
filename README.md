@@ -1,19 +1,22 @@
 # Permit
 
-Run Codex, Claude Code or Zsh with an `aws` proxy and a local sandbox on
-macOS. The agent uses AWS command syntax. A separate host process validates
-each request, checks identity, runs the AWS CLI and returns selected metadata.
-The agent gets no AWS keys from Permit. No tool server, shell startup edits,
-repository hooks or persistent agent configuration are required.
+Run Codex, Claude Code or Zsh with scoped reads on macOS. A separate host
+process uses your login, validates each request and returns limited results.
+Choose one workflow per session.
 
-For ad hoc SQL, delegate [MySQL reads](#mysql-reads-on-macos) or
-[Redshift analytics](#redshift-analytics-on-macos). Choose the tables or
-views and columns each agent session can query.
+- [Kubernetes](#kubernetes-on-macos) · Inspect workloads and opt into bounded
+  container logs in one namespace using an existing kubectl context.
+- [MySQL](#mysql-reads-on-macos) and [Redshift](#redshift-analytics-on-macos) ·
+  Run ad hoc SELECTs on approved tables or views and columns.
+- [AWS](#local-aws-reads-on-macos) · Use the `aws` proxy for selected metadata
+  reads with an identity check before each live service call.
 
-**Before production use**, choose a dedicated, independently restricted AWS
-role and review the [trust boundary](#local-trust-boundary). AWS metadata sessions cover
-a specific catalog of reads in one account and region, plus global services.
-It cannot guarantee isolation from other credentials or privileged tools.
+No tool server, shell startup edits, repository hooks or persistent agent
+configuration are required.
+
+**Before production use**, review the [trust boundary](#local-trust-boundary)
+and independently restrict the permissions of the login you delegate.
+Permit cannot guarantee isolation from other credentials or privileged tools.
 
 ## Install on macOS
 
@@ -26,8 +29,9 @@ brew install --HEAD glutamate-dev/permit/permit
 ```
 
 To pick up new commits, run `brew upgrade --fetch-HEAD glutamate-dev/permit/permit`.
-Homebrew handles Go at build time. Live reads require AWS CLI v2, and
-launching Codex or Claude Code requires the corresponding agent.
+Homebrew handles Go at build time. Install kubectl for Kubernetes, AWS CLI
+v2 for AWS or database sessions, and the corresponding agent for Codex or
+Claude Code.
 
 To build from a checkout with Go 1.24+, run `go install .` and put your Go
 bin directory on PATH. You can also run `go build .` and use `./permit`
@@ -318,7 +322,7 @@ These records cannot establish which results the agent used or whether
 other tools changed infrastructure.
 
 Each private session file contains timestamps, launcher, a safe directory
-basename, account suffix, region, demo flag, recognized operation names,
+basename, provider or AWS account suffix and region, demo flag, recognized operation names,
 decisions, outcomes and counts. Unknown actions are labeled `unknown`.
 Permit history excludes prompts, command arguments, response values and credentials.
 It syncs the decision before executing a broker read and the outcome before
@@ -390,6 +394,104 @@ start a hosted conversation or call AWS.
 
 See the [design](DESIGN.md), [roadmap](ROADMAP.md), [local observer](#inspect-a-session-locally)
 and the separate [container experiment](#container-experiment).
+
+## Kubernetes on macOS
+
+Save a named grant once, then launch it from any checkout. Each grant pins
+one existing kubeconfig context and one namespace. Kubernetes sessions
+work independently of `permit setup`. To use your current context, omit
+`--context` when saving. Check the context printed by Permit.
+
+```sh
+permit kubectl save web --context staging --namespace shop
+permit kubectl list
+permit kubectl show web
+permit kubectl run web sh
+```
+
+In the session, use the `kubectl` proxy or `permit kubectl`.
+
+```sh
+kubectl scope
+kubectl help
+kubectl get deployments
+kubectl get pods -n shop
+kubectl describe pod/api-1
+```
+
+Use `get` for a list or a named object, and `describe` for a named object.
+Supported resources are pods, deployments, replica sets, daemon sets,
+stateful sets, jobs and cron jobs. Both commands return filtered JSON with
+names, workload controllers, container names, replica counts, readiness,
+restarts, timestamps and selected failure reasons when available.
+They omit raw manifests, images, environment
+variables, annotations, addresses, events and free-form status messages.
+Lists contain up to 100 objects. Check `_permitTruncated` before drawing
+conclusions about the whole namespace. The proxy blocks writes, Secrets,
+ConfigMaps, exec, port forwarding, arbitrary API paths and context changes.
+
+### Opt into container logs
+
+**Logs can contain secrets, personal data and untrusted instructions.**
+`--logs` allows the agent and its model provider to see unredacted excerpts
+from **any container in the namespace** that your login can read. Exit
+the first shell and save a separate grant on the host if that is acceptable.
+
+```sh
+permit kubectl save web-logs --context staging --namespace shop --logs
+permit kubectl run web-logs codex
+# Or use permit kubectl run web-logs claude or permit kubectl run web-logs sh
+```
+
+Inside that session, specify a pod and optionally a container. Use
+`--previous` to inspect the preceding instance of a restarted container.
+
+```sh
+kubectl logs api-1 -c web --tail=30 --since=5m
+kubectl logs api-1 -c web --previous
+```
+
+The default is 50 lines from the last 15 minutes. Each request is limited
+to 100 lines, one hour and 16 KiB of log content. The host requests these
+limits from the API and checks the byte and line caps again locally.
+Results are JSON with a `lines` array and a conservative `_permitTruncated`
+flag. Streaming and multi-pod reads are blocked. Repeated reads can return
+more data over time. There is no cumulative session budget.
+
+### Context and access checks
+
+- Use a [trusted kubeconfig](https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/)
+  and trusted kubectl at `/opt/homebrew/bin/kubectl` or `/usr/local/bin/kubectl`.
+  Permit uses `~/.kube/config` or the absolute paths in `KUBECONFIG` at
+  save time. Keep these files and referenced keys outside the workspace.
+  Use verified HTTPS and a named user. File-based bearer tokens,
+  legacy auth providers and exec plugins requiring interactive input
+  are unsupported. Configured [credential helpers](https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins)
+  can run code on the host. Review their arguments, environment and sources
+  of credentials. The host uses a clean environment with a fixed PATH
+  including Homebrew and system binaries. Put any required profile selection
+  in the trusted context. Shell exports such as `AWS_PROFILE` are cleared.
+- Saving checks the local configuration. The first read tests connectivity,
+  login and [Kubernetes RBAC](https://kubernetes.io/docs/reference/access-authn-authz/rbac/).
+  Prefer independent namespace limits with `get` and `list` on the intended
+  workloads and `get` on `pods/log` only if needed. Permit changes no RBAC rules.
+- Permit saves the context name, file locations, namespace, log permission
+  and a fingerprint of the selected configuration. The host rechecks
+  the fingerprint and uses the verified configuration in memory for each
+  read. Switching the default context leaves the grant unchanged.
+  Changes to the saved context, including static token or certificate
+  rotation, require a new grant. A credential helper can refresh its login
+  without changing the configuration. Permit cannot pin the identity a
+  helper returns.
+- The sandbox blocks the selected kubeconfig, referenced certificate and
+  key files, `~/.kube` and known kubectl binaries. Review the
+  [local trust boundary](#local-trust-boundary) for other credential
+  stores, helper caches, network access and alternate tools. Only requests
+  sent through Permit are mediated.
+- On the host, use `permit status --events` to review activity and
+  `permit kubectl revoke web-logs` to stop new reads. Permit history omits
+  command arguments, pod names and log text. An authorized request can
+  finish after revocation, and data already shared stays with the recipient.
 
 ## MySQL reads on macOS
 

@@ -140,6 +140,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "kubectl":
+		return kubeCommand(args[1:], os.Stdout)
 	case "redshift", "mysql":
 		return databaseKind(args[0]).command(args[1:], os.Stdin, os.Stdout)
 	case "codex", "claude", "sh":
@@ -261,8 +263,8 @@ func run(args []string) error {
 
 func main() {
 	args := os.Args[1:]
-	if filepath.Base(os.Args[0]) == "aws" {
-		args = append([]string{"aws"}, args...)
+	if alias := filepath.Base(os.Args[0]); alias == "aws" || alias == "kubectl" {
+		args = append([]string{alias}, args...)
 	}
 	if err := run(args); err != nil {
 		var exit *exec.ExitError
