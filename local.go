@@ -231,7 +231,9 @@ func launchLocal(args []string, audit io.Writer) (resultErr error) {
 			resultErr = err
 		}
 	}()
-	if !*offline {
+	// Agents can work without AWS. The broker verifies STS on every live
+	// read, so a host login can restore access during the same session.
+	if agent == "sh" && !*offline {
 		if _, err = b.verifyIdentity(); err != nil {
 			return err
 		}
@@ -260,12 +262,12 @@ func launchLocal(args []string, audit io.Writer) (resultErr error) {
 		return err
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if *offline {
-		fmt.Fprintln(os.Stderr, "Permit offline fixtures · demo / api")
-	} else {
-		fmt.Fprintf(os.Stderr, "Permit · AWS reads · …%s · %s · ECS %s · %s · account-wide + global\n", s.Account[8:], s.Region, clusterLabel(s.Cluster), s.pinLabel())
-	}
 	if agent == "sh" {
+		if *offline {
+			fmt.Fprintln(os.Stderr, "Permit offline fixtures · demo / api")
+		} else {
+			fmt.Fprintf(os.Stderr, "Permit · AWS reads · …%s · %s · ECS %s · %s · account-wide + global\n", s.Account[8:], s.Region, clusterLabel(s.Cluster), s.pinLabel())
+		}
 		fmt.Fprintln(os.Stderr, "Use aws help for the catalog. Only broker requests are mediated. Exit to close the session.")
 	}
 	// Let the foreground agent handle Ctrl-C without losing its broker.

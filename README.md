@@ -307,8 +307,10 @@ History stays on this Mac and has no independent integrity guarantee.
 
 ### Local trust boundary
 
-The host constructs AWS CLI arguments from the allowlist. It checks STS
-before live launch and before each service call. STS and the service CLI
+Claude and Codex start without an STS check. If your AWS login expires,
+you can keep working and sign in again on the host without restarting the
+agent. The host constructs AWS CLI arguments from the allowlist and checks
+STS before each live service call and at live Zsh startup. STS and the service CLI
 run separately. Trust the installed CLI, profile, credential helpers, history
 settings and stability of the host environment. Host responses can contain
 sensitive fields such as Lambda environment variables and ECS task definitions.

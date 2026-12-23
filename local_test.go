@@ -190,6 +190,28 @@ func TestMalformedAndStaleRequests(t *testing.T) {
 	}
 }
 
+func TestBrokerRecoversAfterHostLogin(t *testing.T) {
+	expired := errors.New("expired login")
+	signedIn := false
+	b := broker{testScope, func(args ...string) ([]byte, error) {
+		if !signedIn {
+			if args[0] != "sts" {
+				t.Fatal("service call before sign-in", args)
+			}
+			return nil, expired
+		}
+		return demoRead(args...)
+	}}
+	read := []string{"ecs", "list-clusters"}
+	if data, err := b.execute(read); !errors.Is(err, expired) || data != nil {
+		t.Fatal(string(data), err)
+	}
+	signedIn = true
+	if data, err := b.execute(read); err != nil || len(data) == 0 {
+		t.Fatal(string(data), err)
+	}
+}
+
 func TestRolePinChecksEveryRead(t *testing.T) {
 	s := testScope
 	s.RoleID = "AROA12345678901234567"
