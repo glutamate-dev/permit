@@ -125,20 +125,26 @@ func warehouseFixture(conn net.Conn, cert tls.Certificate, count int, value stri
 	return err
 }
 
-func TestWarehouseTLS(t *testing.T) {
+func fixtureCertificate(t *testing.T, host string) tls.Certificate {
+	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := "warehouse.abc123.eu-central-1.redshift.amazonaws.com"
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{host}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func TestWarehouseTLS(t *testing.T) {
+	host := "warehouse.abc123.eu-central-1.redshift.amazonaws.com"
+	cert := fixtureCertificate(t, host)
+	der := cert.Certificate[0]
 	ca := filepath.Join(t.TempDir(), "ca.pem")
-	if err = os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {

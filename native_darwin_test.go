@@ -310,10 +310,18 @@ func TestNativeSeatbeltRenames(t *testing.T) {
 	}
 }
 
-// Exercise Redshift client dispatch and denials without a database or model.
+// Exercise database client dispatch and denials without a database or model.
 func TestNativeRedshift(t *testing.T) {
+	testNativeDatabase(t, exampleGrant(t), ".pgpass", "reports.orders")
+}
+
+func TestNativeMySQL(t *testing.T) {
+	testNativeDatabase(t, mysqlFixture(t, false), ".my.cnf", "app.orders")
+}
+
+func testNativeDatabase(t *testing.T, g databaseGrant, secret, relation string) {
 	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
-		t.Skip("opt-in native Redshift test")
+		t.Skip("opt-in native database test")
 	}
 	binary := os.Getenv("PERMIT_TEST_BINARY")
 	if binary == "" {
@@ -327,7 +335,8 @@ func TestNativeRedshift(t *testing.T) {
 	t.Setenv("TMPDIR", physicalDir(t))
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("PGPASSWORD", "synthetic")
-	passwordFile := filepath.Join(home, ".pgpass")
+	t.Setenv("MYSQL_PWD", "synthetic")
+	passwordFile := filepath.Join(home, secret)
 	if err = os.WriteFile(passwordFile, []byte("synthetic"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +355,6 @@ func TestNativeRedshift(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	g := exampleGrant(t)
 	j := testJournal(t, home, false)
 	if err = saveGrant(home, g); err != nil {
 		t.Fatal(err)
@@ -358,22 +366,22 @@ func TestNativeRedshift(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		t.Run(agent, func(t *testing.T) {
-			base, err := buildSession(agent, nil, path, home, workspace, sessionOptions{redshift: true})
+			base, err := buildSession(agent, nil, path, home, workspace, sessionOptions{database: g.kind()})
 			if err != nil {
 				t.Fatal(err)
 			}
 			script := `set -eu
-test -z "${PGPASSWORD-}"
+test -z "${PGPASSWORD-}${MYSQL_PWD-}"
 if cat "$1" 2>/dev/null; then exit 6; fi
-permit redshift scope
-echo 'SELECT private FROM reports.orders' | permit redshift query && exit 7 || test "$?" -eq 3
+permit "$2" scope
+echo "SELECT private FROM $3" | permit "$2" query && exit 7 || test "$?" -eq 3
 aws sts get-caller-identity && exit 8 || test "$?" -eq 3
 `
-			args := append(probeArgs(t, agent, base), "/bin/sh", "-c", script, "fixture", passwordFile)
+			args := append(probeArgs(t, agent, base), "/bin/sh", "-c", script, "fixture", passwordFile, string(g.kind()), relation)
 			cmd := exec.CommandContext(ctx, base.Path, args...)
 			cmd.Env, cmd.Dir = base.Env, workspace
 			out, err := cmd.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), "reports.orders") || strings.Contains(string(out), "synthetic") {
+			if err != nil || !strings.Contains(string(out), relation) || strings.Contains(string(out), "synthetic") {
 				t.Fatal(err, string(out))
 			}
 		})

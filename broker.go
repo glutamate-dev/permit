@@ -270,7 +270,7 @@ func sendRequest(dir string, cmd []string, format presentation, w io.Writer) err
 	defer os.Remove(path)
 	defer os.Remove(path + ".reply")
 	timeout := 90 * time.Second
-	if len(cmd) == 3 && cmd[0] == "redshift" && cmd[1] == "query" {
+	if len(cmd) == 3 && (cmd[0] == "redshift" || cmd[0] == "mysql") && cmd[1] == "query" {
 		// Allow for queueing (45s), four AWS calls (20s each) and
 		// the bounded database session (40s) before discarding a reply.
 		timeout = 3 * time.Minute
@@ -396,8 +396,8 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 	cluster, offline := "*", false
 	hasScope := dir != "" && os.Getenv("PERMIT_SESSION") == dir
 	if hasScope {
-		if os.Getenv("PERMIT_MODE") == "redshift" {
-			return policyError("Redshift only. Run permit redshift help")
+		if mode := os.Getenv("PERMIT_MODE"); mode == "redshift" || mode == "mysql" {
+			return policyError("Database session. Run permit " + mode + " help")
 		}
 		cluster = os.Getenv("PERMIT_ECS_CLUSTER")
 		if cluster != "" && cluster != "*" && !simpleID.MatchString(cluster) {

@@ -6,8 +6,9 @@ each request, checks identity, runs the AWS CLI and returns selected metadata.
 The agent gets no AWS keys from Permit. No tool server, shell startup edits,
 repository hooks or persistent agent configuration are required.
 
-For ad hoc SQL, [delegate Redshift analytics](#redshift-analytics-on-macos)
-with a separate grant for selected relations and columns.
+For ad hoc SQL, delegate [MySQL reads](#mysql-reads-on-macos) or
+[Redshift analytics](#redshift-analytics-on-macos). Choose the tables or
+views and columns each agent session can query.
 
 **Before production use**, choose a dedicated, independently restricted AWS
 role and review the [trust boundary](#local-trust-boundary). AWS metadata sessions cover
@@ -389,6 +390,115 @@ start a hosted conversation or call AWS.
 
 See the [design](DESIGN.md), [roadmap](ROADMAP.md), [local observer](#inspect-a-session-locally)
 and the separate [container experiment](#container-experiment).
+
+## MySQL reads on macOS
+
+Use your existing AWS login to delegate ad hoc SELECTs on **RDS for MySQL**
+or **Aurora MySQL**. Permit runs the query on the Mac and sends JSON to
+the agent. The Mac needs AWS CLI v2 and direct network access to the
+database, including any required VPN. No MySQL client installation or
+password file is required.
+
+### Create a MySQL grant
+
+From a checkout with the intended [AWS profile and pinned role](#configure-a-new-scope),
+check `permit local --show`. Replace the example names and pick one target.
+
+```sh
+# RDS for MySQL
+permit mysql save support --instance shop-read --database app --db-user analyst \
+  --table orders=id,status,created_at,amount
+
+# Aurora MySQL
+permit mysql save reporting --cluster shop --database app --db-user analyst \
+  --table orders=id,status,created_at,amount --table products=id,category
+```
+
+Each `--table` approves columns for both selection and filtering. Use simple
+lowercase names for the database, tables and columns. Supply the actual
+case-sensitive IAM database username. **All rows visible to this database
+user in the approved columns can reach the agent and its model provider.**
+Use a view restricted to the intended rows if necessary. Review the view's
+definition and any functions it invokes. Permit pins relation names, so
+replacing or editing a relation can change what it exposes.
+
+### Query from a session
+
+From any checkout, inspect a saved grant and try it with Zsh.
+
+```sh
+permit mysql list
+permit mysql show support
+permit mysql run support sh
+```
+
+Inside the session, list the approved columns and send SQL on stdin.
+
+```sh
+permit mysql scope
+echo 'SELECT id, status FROM orders WHERE id = 42' | permit mysql query
+
+permit mysql query <<'SQL'
+SELECT status, count(*) AS orders, sum(amount) AS total
+FROM app.orders
+WHERE created_at >= '2026-01-01' AND status IN ('paid', 'shipped')
+GROUP BY status
+ORDER BY total DESC
+LIMIT 20
+SQL
+exit
+```
+
+Start an agent with `permit mysql run support codex` or
+`permit mysql run support claude`. The session broker accepts only MySQL
+scope and query requests. AWS metadata and Redshift sessions do not inherit
+the grant. Use `permit status --events` for decisions and outcomes.
+
+Run `permit mysql revoke support` on the host to block subsequent requests
+in all sessions using this grant. Already authorized queries may finish.
+To edit a grant, revoke it, save a new one and launch a new session.
+Checkout edits do not change saved grants. Revocation does not change
+AWS or MySQL privileges or recall data already returned.
+
+### MySQL access and limits
+
+- Enable IAM database authentication and use an existing database user
+  with independently restricted SELECT permissions. The role needs
+  `rds:DescribeDBInstances` for an instance or `rds:DescribeDBClusters` for
+  a cluster, plus `rds-db:connect` for the specific resource ID and user.
+  See the [RDS IAM policy](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.IAMPolicy.html)
+  and [Aurora IAM policy](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.IAMDBAuth.IAMPolicy.html).
+  Saving checks identity, engine, endpoint and IAM authentication status.
+  The first query tests connectivity, database login and SQL permissions.
+- Each query rechecks the grant, AWS identity and resource ID. The host
+  generates a fresh [IAM token](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.Connecting.AWSCLI.html)
+  and connects over TLS with hostname verification and the bundled
+  [Amazon RDS root CAs](https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem).
+  Only standard commercial AWS regional endpoints are supported. Aurora
+  uses the [reader endpoint](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Endpoints.Reader.html),
+  which can reach the primary if there are no replicas. Replica reads may lag.
+- Use one table or view per SELECT, optionally qualified with the approved
+  database. Use named columns, DISTINCT, AS, count(*), count, min, max,
+  sum, avg and date(column). WHERE supports comparisons to simple quoted
+  ASCII strings, decimal numbers and booleans, IN with up to 100 literals,
+  LIKE and IS [NOT] NULL joined by AND. GROUP BY and ORDER BY accept
+  output names and positions. The host rebuilds the statement and rejects
+  unsupported syntax including SELECT *, joins, comments, subqueries,
+  file operations, writes and multiple statements.
+- Each query runs in a read-only transaction with a 10-second
+  [SELECT timeout](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html)
+  and a 20-second client deadline for the database operation. Maximums
+  are 4 KiB and 512 tokens of SQL, 32 output columns, 100 returned rows
+  and 256 KiB of JSON. Values are strings or null. Without an explicit
+  LIMIT, Permit checks for an extra row and sets `_permitTruncated` if present.
+  These bounds do not limit cumulative disclosure, query count or scan cost.
+- The [local trust boundary](#local-trust-boundary) applies. Database sessions
+  strip common database environment variables and protect known local files
+  including `~/.my.cnf`, `~/.mylogin.cnf`, `~/.mysql_history` and `~/.mysqlsh`.
+  Check for alternative credentials, workspace secrets and other integrations.
+  Permit history excludes SQL, returned values and tokens. SQL and results
+  pass through temporary session files. Agent transcripts, shell history,
+  CLI history and server logs may retain sensitive information.
 
 ## Redshift analytics on macOS
 

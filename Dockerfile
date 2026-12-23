@@ -2,7 +2,7 @@ FROM golang:1.27 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY *.go ./
+COPY *.go rds-roots.pem ./
 RUN CGO_ENABLED=0 go build -o /permit .
 
 FROM node:24-trixie-slim

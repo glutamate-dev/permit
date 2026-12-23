@@ -16,8 +16,8 @@ type views map[string][]string
 
 var (
 	identifier   = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
-	sqlToken     = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*|^[0-9]+(\.[0-9]+)?|^'[a-zA-Z0-9 ._:@+/%-]*'|^<=|^>=|^<>|^!=|^[,.*()=<>;]`)
-	errAnalytics = policyError("Use one supported SELECT on an approved view. Run permit redshift help")
+	sqlToken     = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*|^-?[0-9]+(\.[0-9]+)?|^'[a-zA-Z0-9 ._:@+/%-]*'|^<=|^>=|^<>|^!=|^[,.*()=<>;]`)
+	errAnalytics = policyError("Use one supported SELECT on an approved relation. Check the session SQL help")
 )
 
 func (v views) valid() bool {
@@ -40,6 +40,8 @@ func (v views) valid() bool {
 }
 
 type selectParser struct {
+	mysql  bool
+	quote  string
 	tokens []string
 	used   []string
 }
@@ -65,7 +67,7 @@ func (p *selectParser) name() string {
 		return ""
 	}
 	p.take(s)
-	return `"` + s + `"`
+	return p.quote + s + p.quote
 }
 
 func (p *selectParser) column() string {
@@ -96,7 +98,18 @@ func (p *selectParser) expression() string {
 				arg = "DISTINCT " + arg
 			}
 		}
+	case "date":
+		if !p.mysql {
+			return ""
+		}
+		arg = p.column()
+		if arg == "" {
+			return ""
+		}
 	case "date_trunc":
+		if p.mysql {
+			return ""
+		}
 		part := p.peek()
 		if !slices.Contains([]string{"'hour'", "'day'", "'week'", "'month'", "'quarter'", "'year'"}, part) {
 			return ""
@@ -135,17 +148,53 @@ func (p *selectParser) predicate() string {
 		}
 		return col + " NULL"
 	}
+	if p.mysql && p.take("in") {
+		if !p.take("(") {
+			return ""
+		}
+		var values []string
+		for {
+			val := p.literal()
+			if val == "" || len(values) >= 100 {
+				return ""
+			}
+			values = append(values, val)
+			if !p.take(",") {
+				break
+			}
+		}
+		if !p.take(")") {
+			return ""
+		}
+		return col + " IN (" + strings.Join(values, ", ") + ")"
+	}
+	if p.mysql && p.take("like") {
+		if !strings.HasPrefix(p.peek(), "'") {
+			return ""
+		}
+		return col + " LIKE " + p.literal()
+	}
 	op := p.peek()
 	if !slices.Contains([]string{"=", "<>", "!=", "<", ">", "<=", ">="}, op) {
 		return ""
 	}
 	p.take(op)
+	val := p.literal()
+	if val == "" {
+		return ""
+	}
+	return col + " " + op + " " + val
+}
+
+// The lexer has already restricted literal tokens to decimal numbers and
+// simple quoted ASCII strings with no escaping or quote characters inside.
+func (p *selectParser) literal() string {
 	val := p.peek()
-	if val == "" || !(val[0] == '\'' || val[0] >= '0' && val[0] <= '9' || val == "true" || val == "false") {
+	if val == "" || !(val[0] == '\'' || val[0] >= '0' && val[0] <= '9' || p.mysql && val[0] == '-' || val == "true" || val == "false") {
 		return ""
 	}
 	p.take(val)
-	return col + " " + op + " " + val
+	return val
 }
 
 func (p *selectParser) number(max int) int {
@@ -158,10 +207,20 @@ func (p *selectParser) number(max int) int {
 }
 
 func (v views) compile(input string) (string, error) {
+	return v.compileSelect(input, "")
+}
+
+// Redshift requires fully qualified names. MySQL may omit its one pinned
+// database. Always emit a qualified, dialect-quoted relation.
+func (v views) compileSelect(input, mysqlDatabase string) (string, error) {
 	if len(input) > maxSQL || !v.valid() {
 		return "", errAnalytics
 	}
-	var p selectParser
+	p := selectParser{quote: `"`}
+	if mysqlDatabase != "" {
+		p.mysql = true
+		p.quote = "`"
+	}
 	for {
 		input = strings.TrimLeft(input, " \t\r\n")
 		if input == "" {
@@ -192,15 +251,15 @@ func (v views) compile(input string) (string, error) {
 			return "", errAnalytics
 		}
 		var name string
-		if strings.HasPrefix(field, `"`) {
-			name = strings.Trim(field, `"`)
+		if strings.HasPrefix(field, p.quote) {
+			name = strings.Trim(field, p.quote)
 		}
 		if p.take("as") {
 			alias := p.name()
 			if alias == "" {
 				return "", errAnalytics
 			}
-			name = strings.Trim(alias, `"`)
+			name = strings.Trim(alias, p.quote)
 			field += " AS " + alias
 		}
 		fields = append(fields, field)
@@ -217,17 +276,22 @@ func (v views) compile(input string) (string, error) {
 	if !p.take("from") {
 		return "", errAnalytics
 	}
-	schema := p.peek()
-	if !identifier.MatchString(schema) || !p.take(schema) || !p.take(".") {
+	schema, table := mysqlDatabase, p.peek()
+	if !identifier.MatchString(table) || !p.take(table) {
 		return "", errAnalytics
 	}
-	table := p.peek()
-	cols, ok := v[schema+"."+table]
-	if !ok {
-		return "", scopeError("View outside the approved Redshift scope")
+	if p.take(".") {
+		schema, table = table, p.peek()
+		if !identifier.MatchString(table) || !p.take(table) {
+			return "", errAnalytics
+		}
 	}
-	p.take(table)
-	sql += strings.Join(fields, ", ") + ` FROM "` + schema + `"."` + table + `"`
+	cols, ok := v[schema+"."+table]
+	if !ok || mysqlDatabase != "" && schema != mysqlDatabase {
+		return "", scopeError("Relation outside the approved database scope")
+	}
+	q := p.quote
+	sql += strings.Join(fields, ", ") + " FROM " + q + schema + q + "." + q + table + q
 	if p.take("where") {
 		var filters []string
 		for {
@@ -244,7 +308,7 @@ func (v views) compile(input string) (string, error) {
 	}
 	for _, col := range p.used {
 		if !slices.Contains(cols, col) {
-			return "", scopeError("Column outside the approved Redshift scope")
+			return "", scopeError("Column outside the approved database scope")
 		}
 	}
 	for _, clause := range []string{"group", "order"} {

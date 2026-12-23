@@ -9,34 +9,32 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/lib/pq"
 )
 
 var (
-	clusterID   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-	hostLabel   = regexp.MustCompile(`^[a-z0-9]{1,63}$`)
 	namespaceID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	dbLogin     = regexp.MustCompile(`^[A-Za-z0-9_:.@+=/-]{1,128}$`)
 	errTarget   = errors.New("Redshift cluster, account or namespace did not match")
-	errDB       = errors.New("Redshift read failed. Check host connectivity, IAM login, database grants, query types and timeout")
-	errResult   = errors.New("Redshift result exceeded bounds or contained unsupported data")
 )
 
-type redshiftGrant struct {
-	Name                                 string
-	Created                              time.Time
-	AWS                                  scope
-	Cluster, Database, DBUser, Namespace string
-	Views                                views
-}
+const redshiftUsage = `On the host, save once from a checkout with a pinned AWS role:
+  permit redshift save NAME --cluster ID --database DB [--db-user USER] --view schema.view=col1,col2
+  permit redshift list
+  permit redshift show NAME
+  permit redshift revoke NAME
+  permit redshift run NAME codex|claude|sh [agent options] [task]
+Repeat --view to approve additional relations. Only approve trusted data safe for the model.
+Saving checks STS and the cluster. Run explicitly by name from any checkout.
 
-func (g redshiftGrant) valid() bool {
-	return g.AWS.validateLocal() == nil && g.AWS.RoleID != "" && g.AWS.Cluster == "" &&
-		clusterID.MatchString(g.Cluster) && !strings.Contains(g.Cluster, "--") && !strings.HasSuffix(g.Cluster, "-") &&
-		identifier.MatchString(g.Database) && (g.DBUser == "" || identifier.MatchString(g.DBUser)) && g.Views.valid()
-}
+Inside a Redshift session:
+  permit redshift scope
+  echo 'SELECT country, count(*) FROM reports.orders GROUP BY 1 ORDER BY 2 DESC LIMIT 10' | permit redshift query
+Use stdin for SQL. One view per SELECT. Named columns, DISTINCT, AS,
+count/min/max/sum/avg, date_trunc('day', ts), WHERE comparisons to
+simple literals or IS [NOT] NULL joined by AND, GROUP BY and ORDER BY
+output names or positions. Up to 100 rows, 32 columns and 256 KiB. No joins or writes.`
 
 type warehouse struct {
 	ClusterIdentifier, ClusterNamespaceArn string
@@ -48,8 +46,8 @@ type warehouse struct {
 
 // Resolve on the host. A cluster replaced under the same name must be
 // reapproved. Only AWS-supplied regional endpoints can receive credentials.
-func (g redshiftGrant) resolve(b broker) (warehouse, error) {
-	if !g.valid() || b.scope != g.AWS {
+func (g databaseGrant) resolve(b broker) (warehouse, error) {
+	if g.MySQL != nil || !g.valid() || b.scope != g.AWS {
 		return warehouse{}, errTarget
 	}
 	if _, err := b.verifyIdentity(); err != nil {
@@ -73,7 +71,7 @@ func (g redshiftGrant) resolve(b broker) (warehouse, error) {
 	return w, nil
 }
 
-func (g redshiftGrant) credentials(b broker, w warehouse) (pq.Config, error) {
+func (g databaseGrant) credentials(b broker, w warehouse) (pq.Config, error) {
 	if g.Namespace == "" || g.Namespace != w.ClusterNamespaceArn {
 		return pq.Config{}, errTarget
 	}
@@ -100,7 +98,7 @@ func (g redshiftGrant) credentials(b broker, w warehouse) (pq.Config, error) {
 		SSLSNI: true, SSLRootCert: "system", ConnectTimeout: 8 * time.Second, ClientEncoding: "UTF8"}, nil
 }
 
-func (g redshiftGrant) query(ctx context.Context, b broker, statement string) ([]byte, error) {
+func (g databaseGrant) query(ctx context.Context, b broker, statement string) ([]byte, error) {
 	// The driver debug mode logs protocol contents to stderr.
 	if os.Getenv("PQGO_DEBUG") == "1" {
 		return nil, errors.New("Disable PQGO_DEBUG before using Redshift")
@@ -125,75 +123,11 @@ func (g redshiftGrant) query(ctx context.Context, b broker, statement string) ([
 // One dedicated connection per read. Never return driver diagnostics, SQL,
 // or credentials in an error. Apply both server and client deadlines.
 func queryWarehouse(ctx context.Context, db *sql.DB, statement string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return nil, errDB
-	}
-	defer conn.Close()
-	for _, setup := range []string{"SET statement_timeout TO 30000", "SET search_path TO pg_catalog"} {
-		if _, err = conn.ExecContext(ctx, setup); err != nil {
-			return nil, errDB
-		}
-	}
-	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, errDB
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, statement)
-	if err != nil {
-		return nil, errDB
-	}
-	defer rows.Close()
-	return analyticsResult(rows)
+	return queryReadOnly(ctx, db, statement, 40*time.Second, "SET statement_timeout TO 30000", "SET search_path TO pg_catalog")
 }
 
-const maxAnalyticsBytes = 256 << 10
-
-// Text plus null preserves exact decimal and 64-bit values through JSON.
-func analyticsResult(rows *sql.Rows) ([]byte, error) {
-	cols, err := rows.Columns()
-	if err != nil || len(cols) == 0 || len(cols) > 32 {
-		return nil, errResult
-	}
-	out := struct {
-		Columns   []string    `json:"columns"`
-		Rows      [][]*string `json:"rows"`
-		Truncated bool        `json:"_permitTruncated,omitempty"`
-	}{Columns: cols, Rows: [][]*string{}}
-	size := 0
-	for rows.Next() {
-		if len(out.Rows) == maxAnalyticsRows {
-			out.Truncated = true
-			break
-		}
-		values := make([]*string, len(cols))
-		dest := make([]any, len(cols))
-		for i := range values {
-			dest[i] = &values[i]
-		}
-		if rows.Scan(dest...) != nil {
-			return nil, errDB
-		}
-		for _, v := range values {
-			if v == nil {
-				continue
-			}
-			size += len(*v)
-			if size > maxAnalyticsBytes || !utf8.ValidString(*v) {
-				return nil, errResult
-			}
-		}
-		out.Rows = append(out.Rows, values)
-	}
-	if rows.Close() != nil || rows.Err() != nil {
-		return nil, errDB
-	}
-	data, err := json.Marshal(out)
-	if err != nil || len(data) > maxAnalyticsBytes {
-		return nil, errResult
-	}
-	return data, nil
+func (g databaseGrant) validNamespace(arn string) bool {
+	prefix := "arn:aws:redshift:" + g.AWS.Region + ":" + g.AWS.Account + ":namespace:"
+	ns, ok := strings.CutPrefix(arn, prefix)
+	return ok && namespaceID.MatchString(ns)
 }
