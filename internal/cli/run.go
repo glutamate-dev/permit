@@ -6,14 +6,13 @@ import (
 	"os"
 
 	"github.com/glutamate-dev/permit/internal/cli/proxy"
-	"github.com/glutamate-dev/permit/internal/container"
 	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/observe"
 	"github.com/glutamate-dev/permit/internal/session"
 )
 
-const Usage = ConsoleUsage + "\n" + session.Usage + "\n" + observe.Usage + "\n" + container.Usage
+const Usage = ConsoleUsage + "\n" + session.Usage + "\n" + observe.Usage
 
 func Run(args []string) error {
 	if len(args) == 0 && session.Interactive() && ipc.ClientDir() == "" {
@@ -54,8 +53,8 @@ func Run(args []string) error {
 	if args[0] == "observe" {
 		return observe.Run(args[1:], os.Stdout)
 	}
-	if args[0] == "shell-init" && len(args) >= 2 && args[1] == "--local" {
-		if len(args) != 2 {
+	if args[0] == "shell-init" {
+		if len(args) != 2 || args[1] != "--local" {
 			return errors.New("usage: permit shell-init --local")
 		}
 		exe, err := os.Executable()
@@ -63,10 +62,6 @@ func Run(args []string) error {
 			return err
 		}
 		return session.ShellInit(os.Stdout, exe)
-	}
-	switch args[0] {
-	case "_inside", "run", "shell-init":
-		return container.Run(args)
 	}
 	return errors.New(Usage)
 }

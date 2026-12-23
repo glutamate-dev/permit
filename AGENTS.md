@@ -18,4 +18,4 @@ dispatches the `aws`, `kubectl` and `git` aliases.
   `PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' ./internal/broker`.
   Use `PERMIT_TEST_BINARY` for an alternate absolute binary path.
 - Update [README.md](README.md) for operator-visible behavior. Keep the
-  observer and container experiments separate from native enforcement.
+  observer separate from native enforcement.

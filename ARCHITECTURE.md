@@ -57,7 +57,7 @@ All paths in this table are under [internal/](internal).
 | Local files | [settings](internal/settings), [audit](internal/audit) | Private approvals, review records, typed history, reports and retention |
 | Native sandbox and exchange | [session](internal/session), [ipc](internal/ipc) | Launch profiles, workspace checks and one-shot file transport |
 | User interfaces | [cli](internal/cli), [cli/proxy](internal/cli/proxy), [console](internal/console), [display](internal/display) | Command routing, local formatting, terminal interaction and shared rule views |
-| Separate experiments | [observe](internal/observe), [container](internal/container) | Offline transcript import and container inventory |
+| Separate experiment | [observe](internal/observe) | Offline transcript import |
 
 [main.go](main.go) handles aliases and exit codes. The dependency direction
 is from the user interfaces through the broker to policy and providers.
@@ -153,6 +153,4 @@ are pruned by age and size. Local files provide no independent tamper evidence.
 
 Run `go test -race -count=1 ./...` and `go vet ./...`. For macOS sandbox
 coverage, build the binary and run the [native fixtures](README.md#local-trust-boundary).
-Use `go list -deps .` to check dependency changes. The Linux container build
-uses `main.go` and `internal/`, including the embedded RDS roots. Keep
-[.dockerignore](.dockerignore) aligned with new build inputs.
+Use `go list -deps .` to check dependency changes.

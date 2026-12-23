@@ -189,8 +189,7 @@ Omitting this flag replaces any previous role pin with account-only checks.
 Supply all scope flags before a launcher without `--save` for one run.
 Partial flags never inherit saved values. Omitting `--cluster` on a new save
 or explicit one-off scope enables all clusters. Use `--cluster -` for
-listing only. This default applies to the native broker. The separate
-container experiment still requires explicit inventory selection.
+listing only.
 
 ```sh
 permit local --save --profile diagnostics --account 123456789012 --region eu-central-1 \
@@ -294,8 +293,7 @@ invalid settings and launch failures stop without starting a bare agent. Plain
 `--version` and `--help` use the sandbox without AWS or a saved scope.
 Use `unset -f codex claude` to remove the functions from the current shell.
 Direct executable paths, `command codex`, IDEs and other shells can still
-launch agents outside Permit. For Docker wrappers, supply the
-[container AWS options](#live-aws-inventory) to `permit shell-init`.
+launch agents outside Permit.
 
 Existing logins and session stores stay in place. Common forms include
 `codex resume --last`, `codex exec --json "task"`, `claude -r` and
@@ -511,8 +509,7 @@ It also tries to change host code, swap protected directories
 and launch a background app or launchd job outside the sandbox. It does not
 start a hosted conversation or call AWS.
 
-See the [design](DESIGN.md), [roadmap](ROADMAP.md), [local observer](#inspect-a-session-locally)
-and the separate [container experiment](#container-experiment).
+See the [design](DESIGN.md), [roadmap](ROADMAP.md) and [local observer](#inspect-a-session-locally).
 
 ## Approved change sets on macOS
 
@@ -1161,113 +1158,6 @@ Repeated requests and files count again. Read the report as follows.
 Local Claude Code and Codex transcripts have been checked. The Codex
 exec_command request format has only been tested with synthetic examples.
 
-## Container experiment
+## Contributing
 
-Explore AWS diagnostics with Claude Code or Codex in a disposable container.
-Choose a static snapshot or live read-only inventory. The host refreshes a fixed
-set of STS and ECS reads. The stock AWS CLI in the container queries a local copy.
-There is no general AWS proxy or write approval path.
-
-### Build the container
-
-Use macOS or Linux with Go 1.24+, a local Docker-compatible runtime and BuildKit.
-The build downloads the agent binaries and AWS CLI. Run inside this checkout.
-
-```sh
-go build .
-docker build -t permit-local:dev .
-```
-
-Choose [live inventory](#live-aws-inventory) or [a snapshot file](#bring-a-snapshot)
-for each launch. Both start with an empty working directory and container
-networking disabled. Host OAuth sessions and project files stay outside
-the container. To use a hosted model, add `--online` before the agent name
-and sign in inside the container. This enables **unrestricted container
-networking**. Login state and files disappear when the session exits.
-
-## Live AWS inventory
-
-Install AWS CLI v2 on the host. Sign into a trusted named profile and verify
-the intended account ID independently. Prefer a dedicated role granting only
-ecs:ListClusters, plus ecs:ListServices and ecs:DescribeServices when needed.
-Permit does not create a role or narrow the permissions of your host profile.
-Use standard commercial AWS regions. Replace the example values below.
-
-```sh
-./permit run --profile diagnostics --account 123456789012 --region eu-central-1 \
-  --cluster staging --service api sh
-```
-
-Inside the container these commands read the current projection.
-
-```sh
-aws sts get-caller-identity
-aws ecs list-clusters
-aws ecs list-services --cluster staging
-aws ecs describe-services --cluster staging --services api
-```
-
-The base scope includes the host caller identity (including its ARN and user
-ID) and all cluster ARNs in the region. Adding --cluster shares all service
-ARNs in that cluster. Adding --service also shares selected status and count
-fields for that service. Use names for both options. Other API operations
-and extra request fields are unsupported. Results are pinned to the host
-region regardless of client region overrides.
-
-The host checks the account before each collection. It refreshes once a
-minute, removing the view on failure. The built-in endpoint rejects data
-older than two minutes. An agent can read and retain the whole projected
-file. This is data minimization, not revocation. A private temporary directory
-under the host home holds the projection. Only its data subdirectory is
-mounted read-only. Use a local runtime that supports home directory sharing.
-An abrupt host exit may leave a .permit-* directory behind.
-
-### Optional shell functions
-
-Use the same AWS flags with `shell-init` to wrap agents in a trusted Bash
-or Zsh session. Review the generated functions before enabling them.
-Only enable `--online` if you can share the caller identity and inventory
-with the model provider and other reachable services.
-
-```sh
-./permit shell-init --profile diagnostics --account 123456789012 --region eu-central-1
-eval "$(./permit shell-init --profile diagnostics --account 123456789012 --region eu-central-1)"
-type claude codex
-unset -f claude codex
-```
-
-Functions preserve individual arguments and fail if the runtime fails.
-Other shells, IDEs, absolute executable paths and commands that bypass
-functions can still launch host agents.
-
-## Bring a snapshot
-
-Use a trusted, previously exported ECS DescribeServices JSON response containing
-one service. Keep the file outside the repository. Review it before sharing.
-
-```sh
-./permit run --snapshot /path/to/response.json sh
-```
-
-Permit passes the cluster name, service name, counts, status and selected
-deployment fields via the container environment. These are visible to the
-agent and runtime, including in process arguments. No redaction is applied to
-values. Other fields such as tags and event messages are excluded. The
-snapshot is static. Verify freshness separately.
-
-## Trust boundaries
-
-- Use a trusted local runtime and image. Permit requests a non-root user,
-  dropped capabilities, no new privileges and only the live data mount when requested. It passes
-  dummy credentials to the CLI. Keep real credentials out of the session.
-- The snapshot server runs alongside the agent. The agent can inspect the
-  entire projected snapshot and change its own endpoint settings. This
-  prototype limits information by omitting it before launch.
-- Online mode can reach external and internal services accessible from the
-  container, potentially including metadata services. It can transmit the
-  snapshot to third parties. Only share data approved for that environment.
-- This is experimental. Do not rely on it for untrusted workloads or
-  production authorization.
-
-Run `go test ./...` and `go vet ./...` before contributing. Rebuild both
-the launcher and image after editing Go sources. Licensed under MIT.
+Run `go test ./...` and `go vet ./...` before contributing. Licensed under MIT.

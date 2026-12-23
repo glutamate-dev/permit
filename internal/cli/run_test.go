@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/glutamate-dev/permit/internal/audit"
-	"github.com/glutamate-dev/permit/internal/container"
 	"github.com/glutamate-dev/permit/internal/session"
 )
 
@@ -20,10 +19,11 @@ func TestRemovedModes(t *testing.T) {
 		"local --demo sh":                  session.Usage,
 		"local --demo codex --version":     session.Usage,
 		"shell-init --local --demo":        "usage: permit shell-init --local",
-		"run sh":                           container.Usage,
-		"run --online codex":               container.Usage,
-		"shell-init":                       container.Usage,
-		"shell-init --online":              container.Usage,
+		"run sh":                           Usage,
+		"run --online codex":               Usage,
+		"_inside sh":                       Usage,
+		"shell-init":                       "usage: permit shell-init --local",
+		"shell-init --online":              "usage: permit shell-init --local",
 	} {
 		if err := Run(strings.Fields(line)); err == nil || err.Error() != want {
 			t.Errorf("%s: %v", line, err)

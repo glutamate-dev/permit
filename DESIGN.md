@@ -125,9 +125,8 @@ so an agent cannot supply a signature, committer or unknown header. A push
 is attempted once. The host reads the branch back after an unclear result.
 Server-side effects such as CI remain outside Permit's control.
 
-The current Docker experiment still uses projected data. It cannot establish
-which records the agent consumed. The offline observer reads selected JSONL
-files and keeps no audit history. Neither provides native enforcement.
+The offline observer reads selected JSONL files and keeps no audit history.
+It does not provide native enforcement.
 
 A disposable macOS arm64 probe bundled @anthropic-ai/sandbox-runtime 0.0.84
 using Bun. With a clean environment and only /usr/bin and /bin on PATH,

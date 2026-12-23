@@ -136,8 +136,8 @@ usable without a network service.
 
 ## Prior evidence
 
-The native `permit local` experiment works independently of the observer
-and Docker. Offline checks on macOS covered Claude and Codex version launches,
+The native `permit local` experiment works independently of the observer.
+Offline checks on macOS covered Claude and Codex version launches,
 an ECS discovery and diagnosis using returned ARNs under all three sandbox
 policies, synthetic service counts, command denials and a fake host CLI.
 Additional tests cover linked worktree reads, workspace and sibling write
@@ -148,7 +148,7 @@ catalog and per-checkout settings are described in
 live role permissions, general SDK enforcement and tamper-resistant audit
 remain unverified for this path.
 
-The Docker prototype is a reference for data minimization. A local macOS
+The Docker prototype explored data minimization and has been removed. A local macOS
 smoke test on 2026-12-21 exercised host STS identity, ECS cluster and service
 inventory, a selected service, denied ListTasks, and a one-minute refresh
 with the agent container offline. Both agent binaries reported versions.
