@@ -27,7 +27,7 @@ func TestECSDiscoveryRoundTrip(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
-		go func() { defer close(done); requestHandler(b.tracked).serve(ctx, dir, io.Discard, nil) }()
+		go func() { defer close(done); requestHandler(b.handleAWS).serve(ctx, dir, io.Discard, nil) }()
 		t.Cleanup(func() { cancel(); <-done; dir.Close() })
 		read := func(args ...string) string {
 			t.Helper()

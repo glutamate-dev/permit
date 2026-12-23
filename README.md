@@ -12,6 +12,7 @@ request and returns limited results. Choose a workflow per session.
   Run ad hoc SELECTs on approved tables or views and columns.
 - [AWS](#local-aws-reads-on-macos) · Use the `aws` proxy for selected metadata
   reads with an identity check before each live service call.
+  [Preview a request offline](#preview-an-aws-request-offline) before setup.
 
 No tool server, shell startup edits, repository hooks or persistent agent
 configuration are required.
@@ -136,6 +137,52 @@ permit local --save --profile diagnostics --account 123456789012 --region eu-cen
 permit local --show
 permit doctor
 ```
+
+### Preview an AWS request offline
+
+Put `permit explain` before an `aws` request to see which rule decides it.
+On the host, Permit uses the nearest saved checkout scope. Inside an ordinary
+AWS read session the local broker uses that session's scope, including any
+one-off settings. Use `--json` for agent feedback.
+
+```sh
+permit explain aws ecs list-services --cluster staging
+permit explain --json aws ecs describe-services --cluster staging --services api
+```
+
+To try a hypothetical scope before setup, supply both `--account` and
+`--region` **before** `aws` on the host. An optional `--cluster` there
+limits the scope. Omit it for all clusters or use `-` for listing only.
+Options **after** `aws` belong to the request. This example tests a
+production read against a staging pin.
+
+```sh
+permit explain --account 123456789012 --region eu-central-1 --cluster staging \
+  aws ecs list-services --cluster production
+```
+
+```text
+DENY [scope] · aws ecs list-services · aws.ecs.cluster
+ECS cluster outside session scope
+Scope · hypothetical · account …9012 · eu-central-1 · ECS staging
+Offline preview · no AWS calls · identity and IAM unverified
+```
+
+The JSON result includes `decision`, `code`, `rule`, a short `reason` and
+the recognized `action` or `unknown`. Use the codes to decide what to do.
+
+| Decision | Code | Exit | Next step |
+| --- | --- | --- | --- |
+| `allow` | `allow` | 0 | Review the possible AWS actions and selected fields. Live checks still apply. |
+| `invalid` | `usage` | 2 | Correct the syntax of the same read. |
+| `deny` | `scope` or `policy` | 3 | Stop this request. Continue unrelated work. |
+
+Permit checks local `--query` and `--output` syntax before the broker rules.
+The field list describes what can reach the client before that formatting.
+No query runs against data. A preview makes no AWS calls, saves no settings
+and adds no read to activity history. A missing scope or unavailable session
+stops the preview. It covers the AWS read proxy only. Change proposals,
+Kubernetes and database grants have their own rules.
 
 ### Use your usual agent commands
 

@@ -108,7 +108,15 @@ func syntax(key string, op operation) string {
 
 const summaryKey = "ecs service-status"
 
-var summaryOperation = operation{iam: "ECS · Permit summary", options: "cluster", fields: "services.serviceName services.status services.runningCount services.desiredCount services.pendingCount unknown _permitTruncated _permitOmitted"}
+var summaryOperation = operation{iam: "ECS · Permit summary", options: "cluster", fields: "cluster services.serviceName services.status services.runningCount services.desiredCount services.pendingCount unknown _permitTruncated _permitOmitted"}
+
+func awsOperation(key string) (operation, bool) {
+	if key == summaryKey {
+		return summaryOperation, true
+	}
+	op, ok := operations[key]
+	return op, ok
+}
 
 // Shared by the terminal and CLI help. The broker still
 // validates every request independently of what the client advertises.

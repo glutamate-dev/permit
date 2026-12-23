@@ -39,6 +39,10 @@ func TestCatalog(t *testing.T) {
 			if op.fields == "" {
 				t.Fatal("empty projection")
 			}
+			e := testScope.explainAWS(args, "checkout")
+			if e.Decision != "allow" || e.Action != key || !slices.Equal(e.Actions, []string{op.iam}) || !slices.Equal(e.Fields, strings.Fields(op.fields)) {
+				t.Fatal("preview differs from the catalog", e)
+			}
 			for _, extra := range []string{"--profile alt", "--endpoint-url bad", "--query value", "--cli-input-json file:///path", "--output text", "--debug", "--region us-east-1", "--no-sign-request", "--ca-bundle evil", "--no-verify-ssl", "--generate-cli-skeleton output"} {
 				if _, err = testScope.command(append(slices.Clone(args), strings.Fields(extra)...)); err == nil {
 					t.Errorf("accepted %s", extra)

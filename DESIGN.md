@@ -1,10 +1,20 @@
 # Permit decisions · 2026-12-23
 
 Help developers understand, approve and audit what coding agents do.
-Start with Claude Code and Codex CLI on macOS and AWS. A developer should
-get value from observation alone. Keep the local client open source and
-independent of a hosted service. Organization policy distribution, longer
-retention and independent integrity evidence are potential paid features.
+Optimize the maintainer's own daily use of Claude Code and Codex CLI on
+macOS first. Start with AWS. Look for recurring tasks where an agent needs
+avoidable guidance or the developer has to reconstruct what happened.
+A developer should get value from observation alone.
+
+The long-term value of Permit lies in the **rules, deployment strategies
+and rollback strategies** it ships and the evidence behind them. Make the
+[permission model](#policy-and-approval-semantics) a priority from the
+start. Both a person and an agent should be able to predict a decision,
+explain it and check it against the policy in force at the time.
+
+Keep the local client open source and independent of a hosted service.
+Organization policy distribution, longer retention and independent
+integrity evidence are potential paid features.
 
 ## First release targets
 
@@ -120,11 +130,11 @@ guarantee. The local development build has not met those release gates.
 
 ## Developer experience and product direction
 
-The initial audience is a small engineering team using stock Claude Code or
-Codex and the AWS CLI, often with broader developer access than they would
-delegate. The recurring value is fewer interruptions and clear consequences
-for the actions that matter. Developers should be able to leave agents
-working and understand their work when they return.
+The first audience beyond the maintainer is a small engineering team using
+stock Claude Code or Codex and the AWS CLI, often with broader developer
+access than they would delegate. The recurring value is fewer interruptions
+and clear consequences for the actions that matter. Developers should be
+able to leave agents working and understand their work when they return.
 
 Observation is useful by itself. Keep it independent of sandbox installation
 and credential setup. For protected sessions, aim for a single install,
@@ -147,6 +157,65 @@ No pricing, telemetry service or hosted architecture has been chosen.
 
 ## Policy and approval semantics
 
+A **rule** says who may request which operation, on what resources, under
+what conditions and with what limits on effects and returned data. A
+**strategy** describes how to accomplish a task within those permissions.
+Selecting a strategy cannot grant access.
+
+Keep rules small enough to read and compare individually. Make the same
+definitions available as a human-readable list and structured data, with
+examples on both sides of each boundary. A reviewer should be able to
+spot a broader grant in a diff without running an agent or reading the
+provider integration.
+
+### Explaining a decision
+
+Design for three questions. What can I do in this session? Why would
+Permit allow, block or require review for this request? What actually
+happened?
+
+The [AWS preview](README.md#preview-an-aws-request-offline) is the first
+step. It uses the proxy's local option parser and the broker's
+[request checks](request.go). Both text and JSON identify the deciding
+rule. An allowed request can still fail an identity check or be refused
+by the provider. The preview creates no activity record.
+
+Extend this pattern to each capability. Derive a short human explanation
+and structured agent feedback from the same decision. Include the rule
+ID, revision and source. Show the applicable scope, decisive condition,
+effect and next permitted step.
+Use stable codes so that an agent can act without parsing prose. Record
+enough sanitized references to trace a decision to the rules and strategy
+used, keeping the outcome separate. Keep rejected arguments, credentials
+and raw results out of the explanation and activity log.
+
+For example, consider an ECS change session pinned to `staging`. The
+operator sees that `worker` has zero desired tasks. The agent proposes
+`ecs worker desired=3`. Today's [review](README.md#review-in-a-separate-host-terminal)
+requires a separate confirmation even though the proposed count is positive.
+The following illustrates a future change explanation using synthetic data.
+
+> **Review required.** Scale `worker` in `staging` from 0 to 3 tasks.
+> Recovery could stop all tasks. The operator must separately confirm
+> that return to zero. No write has run.
+
+```json
+{
+  "rule": "ecs.scale", "revision": 1, "source": "built-in",
+  "decision": "review", "cluster": "staging", "service": "worker",
+  "desired": {"before": 0, "after": 3},
+  "requires": ["host_approval", "confirm_recovery_to_zero"],
+  "next": "check_status"
+}
+```
+
+In an ordinary AWS read session the agent can inspect the service and
+cannot propose this change. Direct `aws ecs update-service` calls are
+blocked in both sessions. Permission to propose, operator approval and
+verified execution must remain distinguishable in every view.
+
+### Composing permissions
+
 - Use named presets for daily operation with capability overrides and
   eventually constraints on costs, availability, recovery and security.
   Treat infrastructure metadata, logs, customer records, object contents,
@@ -156,9 +225,12 @@ No pricing, telemetry service or hosted architecture has been chosen.
   code. An onboarding skill could suggest classifications and policies
   using local observations. Allow explicit correction and treat unresolved
   environments as production. Frequency alone never grants access.
-- Consider machine, organization, repository, account, environment and task
-  scope. Precedence and conflict resolution remain open. No untrusted input
-  may broaden authority. Keep the team's existing identity provider and IAM.
+- For future layered policies, start with an explicit grant. Intersect it
+  with applicable machine, organization, checkout, account, environment
+  and session limits. A matching denial wins. Deny unknown capabilities
+  and requests missing required scope. Show which constraint decided the
+  result. The format for composing presets remains open. Keep the team's
+  identity provider and IAM.
 - Distinguish allow, notify, review and deny. Observation reports what it
   saw. Enforcement requires a trusted boundary. Unknown operations should
   not become permitted merely because the operator has broad credentials.
@@ -173,6 +245,50 @@ No pricing, telemetry service or hosted architecture has been chosen.
   recurring changes and usage costs such as log scans and data transfer.
   Token and third-party charges are possible extensions. A cumulative session
   budget is outside the current focus.
+
+### Building trust in the included strategies
+
+For each strategy, publish the supported environments, permissions needed
+for each step, preconditions, ordered effects, readiness checks, recovery
+triggers and irreversible effects. Separate provider differences from
+operator choices. For example, the same goal of a verified rollout needs
+different [evidence on Kubernetes and ECS](README.md#what-permit-verifies).
+If a required check or recovery action is unavailable, explain the gap
+before review. Offer a permitted alternative such as inspection only.
+Never silently drop a check or expand the grant.
+
+Version rules and strategies alongside examples and regression tests.
+Show what an update would newly allow, block or send for review, including
+changes to rollback behavior. Require deliberate acceptance of broader
+access. Document which cases have been exercised with fixtures and which
+have been observed on real infrastructure.
+
+## Where a request runs
+
+The native proxies already exchange requests and replies through
+[per-session files](broker.go). The [launcher](local.go) selects the
+trusted handler. This works with networking disabled in the sandbox.
+Only operations submitted to the broker are mediated.
+
+Model each supported process invocation as a typed remote procedure call
+(RPC) so a trusted broker could route it to a separate machine for
+isolation. Keep local execution as the default. gRPC is one possible
+transport for a future remote executor. Preserve the CLI and the same
+permission decisions on either route. A trusted configuration selects
+the executor. The agent cannot choose a more privileged destination.
+
+For a remote experiment, authenticate both ends and bind each call to the
+session, request ID, operation, scope and policy revision. The executor
+must validate the request, use its own scoped credentials, record the
+decision and return a bounded result. After a lost write response, check
+the recorded outcome by ID. Never retry the write or fall back to another
+machine automatically.
+
+Routing general workspace processes would also require an isolated
+workspace with explicit rules for files, environment, streams, cancellation
+and network access. Keep arbitrary code away from credentialed handlers.
+Moving a handler alone leaves other subprocesses and direct SDK calls
+outside its control.
 
 ## Native integration questions
 

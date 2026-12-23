@@ -232,8 +232,12 @@ func (handle requestHandler) process(dir *os.Root, name string, log io.Writer, j
 	json.NewEncoder(out).Encode(res)
 }
 
+func awsHelpRequest(args []string) bool {
+	return len(args) == 0 || len(args) <= 3 && (args[len(args)-1] == "help" || args[len(args)-1] == "--help")
+}
+
 func client(dir string, args []string, w io.Writer) error {
-	if len(args) == 0 || len(args) <= 3 && (args[len(args)-1] == "help" || args[len(args)-1] == "--help") {
+	if awsHelpRequest(args) {
 		return clientHelp(dir, args, w)
 	}
 	if !filepath.IsAbs(dir) {

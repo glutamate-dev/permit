@@ -34,6 +34,8 @@ const consoleUsage = `Permit  ·  Scoped reads and approved changes for coding a
                                Summarize recent local broker sessions
   permit inspect SERVICE OPERATION [OPTIONS]
                                Run one filtered read and print JSON
+  permit explain [--json] aws SERVICE OPERATION [OPTIONS]
+                               Preview an AWS policy decision offline
   permit policy --region NAME  Print an IAM policy template for review
   permit codex|claude|sh       Set up if needed and launch in a terminal
   permit local codex|claude|sh [task]

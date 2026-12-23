@@ -149,6 +149,8 @@ func run(args []string) error {
 		return local(args)
 	case "status":
 		return status(args[1:], os.Stdout)
+	case "explain":
+		return explain(args[1:], os.Stdout)
 	case "setup", "console", "inspect", "doctor":
 		return workspaceCommand(args, os.Stdout)
 	case "policy":
@@ -271,7 +273,9 @@ func main() {
 		if errors.As(err, &exit) {
 			os.Exit(exit.ExitCode())
 		}
-		fmt.Fprintln(os.Stderr, err)
+		if _, reported := err.(explainedError); !reported {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		switch requestCode(err) {
 		case "usage":
 			os.Exit(2)

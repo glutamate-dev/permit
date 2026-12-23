@@ -4,7 +4,28 @@ Updated 2026-12-23. The milestones below are a proposed sequence.
 See [DESIGN.md](DESIGN.md) for product decisions and
 release gates and [README.md](README.md) for what works now.
 
-## Current priority · AWS program proxy and sandbox
+## Current priority · Daily use with Claude Code and Codex
+
+Improve the maintainer's own workflow first. Start with one recurring
+task such as diagnosing an ECS rollout. Can the agent discover the reads
+it may use, correct a typo on its own and continue other work after a
+refusal? Can the developer tell what was allowed and what actually ran
+without reading the whole conversation?
+
+1. Use [`permit explain`](README.md#preview-an-aws-request-offline) to
+   check a candidate AWS request. Compare the terminal explanation with
+   `--json` and the broker decision in an offline test. Use
+   `permit status --events` for actual broker activity.
+2. Turn a confusing decision or unnecessary interruption into a minimal
+   synthetic test case. Measure how often the developer has to intervene
+   on the same task after a change. Keep grants explicit.
+3. Give the [permission model](DESIGN.md#policy-and-approval-semantics)
+   priority as coverage grows. Let people and agents inspect effective
+   rules, preview a change to those rules and trace earlier decisions to
+   the applicable revisions. Extend explanations to the grants and change
+   reviews that cause the most uncertainty in daily use.
+
+## AWS program proxy and sandbox
 
 Use the ordinary `aws` command from Claude Code, Codex or a shell. Keep
 the credentialed host CLI separate from sandboxed clients. The terminal
@@ -83,6 +104,25 @@ adding credential management to validate this.
 The broader goal is safe delegation across cloud infrastructure, Kubernetes,
 databases and external services. AWS comes first. Prioritize program proxies
 and sandbox enforcement. SDK calls require separate coverage.
+
+### A library of tested rules and strategies
+
+Invest over time in the policies, deployment procedures and rollback
+strategies included with Permit. Start with the existing Kubernetes and
+ECS rollout checks. For each supported environment and permission level,
+show which steps are possible, what needs approval and when to stop.
+Test a successful rollout, insufficient access, drift, confirmed failure
+and a lost reply. Include expected decisions and recovery outcomes with
+each version so a reviewer can see what changed.
+
+### Optional remote execution
+
+When a workflow needs a separate machine, try one read-only operation
+through a [remote executor](DESIGN.md#where-a-request-runs). Compare
+local and remote decisions, filtered output and audit records using the
+same fixtures. Test a mismatched identity, replay and disconnect before
+considering writes. Evaluate gRPC at that point. Keep the local path
+usable without a network service.
 
 ## Prior evidence
 

@@ -44,6 +44,8 @@ func knownAction(key string) bool {
 		return true
 	}
 	switch key {
+	case "explain aws":
+		return true
 	case "changes propose", "changes status", "changes scope", "changes review", "changes approve", "changes reject", "changes rollback":
 		return true
 	case "kubectl scope", "kubectl get", "kubectl logs", "kubectl describe", "kubectl patch",
@@ -96,45 +98,49 @@ func operationIndex(args []string) int {
 }
 
 func (s scope) command(args []string) ([]string, error) {
+	cmd, _, err := s.evaluateAWS(args)
+	return cmd, err
+}
+
+// Keep the deciding rule with the actual check. Explanations use the same
+// evaluation as dispatch and never need to match on an error message.
+func (s scope) evaluateAWS(args []string) ([]string, string, error) {
 	if len(args) > 32 {
-		return nil, policyError("Request exceeds the option limit")
+		return nil, "aws.arguments", policyError("Request exceeds the option limit")
 	}
 	i := operationIndex(args)
 	if i < 0 {
-		return nil, policyError("Global option outside policy. Use aws help")
+		return nil, "aws.options", policyError("Global option outside policy. Use aws help")
 	}
 	if i+2 > len(args) {
-		return nil, usageError("Expected a service and operation. Run aws help")
+		return nil, "aws.syntax", usageError("Expected a service and operation. Run aws help")
 	}
 	key := args[i] + " " + args[i+1]
-	op, ok := operations[key]
-	if key == summaryKey {
-		op, ok = summaryOperation, true
-	}
+	op, ok := awsOperation(key)
 	if !ok {
-		return nil, policyError("Read-only session. Only catalog reads are allowed. Run aws help")
+		return nil, "aws.catalog", policyError("Read-only session. Only catalog reads are allowed. Run aws help")
 	}
 	specs := strings.Fields(op.options)
 	if s.Cluster == "" && (slices.Contains(specs, "cluster") || slices.Contains(specs, "clusters")) {
-		return nil, scopeError("ECS cluster reads are disabled for this checkout")
+		return nil, "aws.ecs.cluster", scopeError("ECS cluster reads are disabled for this checkout")
 	}
 	opts := make(map[string][]string)
 	rest := slices.Concat(args[i+2:], args[:i])
 	for len(rest) > 0 {
 		if !strings.HasPrefix(rest[0], "--") {
-			return nil, usageError("Unexpected value. Run aws " + key + " help")
+			return nil, "aws.syntax", usageError("Unexpected value. Run aws " + key + " help")
 		}
 		k, v, inline := splitOption(rest[0])
 		rest = rest[1:]
 		if !acceptsOption(specs, k) {
-			return nil, policyError("Option outside policy. Run aws " + key + " help")
+			return nil, "aws.options", policyError("Option outside policy. Run aws " + key + " help")
 		}
 		if opts[k] != nil {
-			return nil, usageError("Specify --" + k + " only once")
+			return nil, "aws.syntax", usageError("Specify --" + k + " only once")
 		}
 		if k == "no-cli-pager" {
 			if inline {
-				return nil, usageError("--no-cli-pager takes no value")
+				return nil, "aws.syntax", usageError("--no-cli-pager takes no value")
 			}
 			opts[k] = []string{"yes"}
 			continue
@@ -143,7 +149,7 @@ func (s scope) command(args []string) ([]string, error) {
 			v, rest = rest[0], rest[1:]
 		}
 		if v == "" {
-			return nil, usageError("Missing value for --" + k)
+			return nil, "aws.syntax", usageError("Missing value for --" + k)
 		}
 		opts[k] = []string{v}
 		if k == "services" && !inline {
@@ -152,15 +158,15 @@ func (s scope) command(args []string) ([]string, error) {
 				rest = rest[1:]
 			}
 			if len(opts[k]) > 10 {
-				return nil, usageError("Use up to 10 services per read")
+				return nil, "aws.ecs.services", usageError("Use up to 10 services per read")
 			}
 		}
 	}
 	if v := opts["region"]; v != nil && v[0] != s.Region {
-		return nil, scopeError("Region differs from this session")
+		return nil, "aws.region", scopeError("Region differs from this session")
 	}
 	if v := opts["output"]; v != nil && v[0] != "json" {
-		return nil, usageError("Use JSON output for this read")
+		return nil, "aws.presentation", usageError("Use JSON output for this read")
 	}
 	cmd := strings.Fields(key)
 	for _, spec := range specs {
@@ -175,7 +181,7 @@ func (s scope) command(args []string) ([]string, error) {
 			values = []string{"default"}
 		}
 		if values == nil {
-			return nil, usageError("Missing --" + k + ". Run aws " + key + " help")
+			return nil, "aws.syntax", usageError("Missing --" + k + ". Run aws " + key + " help")
 		}
 		cmd = append(cmd, "--"+k)
 		for _, raw := range values {
@@ -183,13 +189,13 @@ func (s scope) command(args []string) ([]string, error) {
 			if !valid {
 				switch {
 				case (k == "cluster" || k == "clusters") && s.Cluster != "*":
-					return nil, scopeError("ECS cluster outside session scope")
+					return nil, "aws.ecs.cluster", scopeError("ECS cluster outside session scope")
 				case strings.HasPrefix(raw, "arn:"):
-					return nil, scopeError("ARN must match the resource, account, region and cluster")
+					return nil, "aws.arn", scopeError("ARN must match the resource, account, region and cluster")
 				case k == "max-items":
-					return nil, usageError("Use --max-items 1 to 1000")
+					return nil, "aws.max-items", usageError("Use --max-items 1 to 1000")
 				default:
-					return nil, usageError("Invalid --" + k + ". Run aws " + key + " help")
+					return nil, "aws.syntax", usageError("Invalid --" + k + ". Run aws " + key + " help")
 				}
 			}
 			if k == "cluster" {
@@ -200,5 +206,5 @@ func (s scope) command(args []string) ([]string, error) {
 			cmd = append(cmd, v)
 		}
 	}
-	return cmd, nil
+	return cmd, "aws.catalog", nil
 }
