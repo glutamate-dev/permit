@@ -16,6 +16,9 @@ Keep the local client open source and independent of a hosted service.
 Organization policy distribution, longer retention and independent
 integrity evidence are potential paid features.
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the current package boundaries,
+request flow and change state machine.
+
 ## First release targets
 
 1. Show a chronological command stream with an infrastructure summary.
@@ -58,8 +61,11 @@ attempts to alter the writer, configuration or earlier records. A shared
 user account and file permissions alone do not establish this property.
 Never claim that imported records or unmediated actions have this guarantee.
 
-Retain sanitized metadata, parameters and changes. Exclude raw output by
-default. Defer conversation capture and replay. Proposed defaults are 30 days
+Retain sanitized metadata, approved read resource names and changes.
+Distinguish requested targets from identifiers returned in filtered data.
+Names can reveal infrastructure and customer context. Keep raw arguments,
+SQL, log lines, credentials and result bodies out of the activity record.
+Defer conversation capture and replay. Proposed defaults are 30 days
 and 1 GiB, whichever limit is reached first, configurable by the developer.
 Only the trusted writer may rotate old records. Distinguish deliberate
 retention from loss of audit capacity.
@@ -82,7 +88,9 @@ and terminal messages provide no independent audit or same-user isolation.
 The native host now writes one private activity file per session, syncs a
 broker decision before executing a request, and records the outcome before
 releasing results. A session can contain several AWS calls for one request.
-The history counts broker requests and retains selected metadata only.
+The history counts broker requests. Each request ID links its decision,
+operation records, approved identifiers and outcome to the session's effective
+rule set. Change events continue under the proposal ID after submission.
 Setup and login checks, client-side presentation and other programs are
 outside this record. The local writer prunes closed sessions on startup
 using the proposed age and size defaults. Same-user tamper resistance,
@@ -129,10 +137,11 @@ command, not a complete Claude or Codex session.
 
 The native launcher now supports opt-in Bash and Zsh functions, developer
 workflow arguments and a session summary. ECS cluster pinning is optional
-within the configured account and region. Legacy listing-only settings keep
-their meaning. Next, test hosted sessions with existing logins, agent hooks,
-startup cost and privileged local integrations. Verify protection of audit
-files and IPC across subprocesses, audit failures and interrupted sessions.
+within the configured account and region. The v1 settings directory starts
+fresh and ignores prototype state. Next, test hosted sessions with existing
+logins, agent hooks, startup cost and privileged local integrations. Verify
+protection of audit files and IPC across subprocesses, audit failures and
+interrupted sessions.
 Check which AWS operations can actually be mediated before advertising coverage.
 
 Release gates include fully open source client code, reproducible builds,
@@ -186,40 +195,25 @@ Design for three questions. What can I do in this session? Why would
 Permit allow, block or require review for this request? What actually
 happened?
 
-The [AWS preview](README.md#preview-an-aws-request-offline) is the first
-step. It uses the proxy's local option parser and the broker's
-[request checks](request.go). Both text and JSON identify the deciding
-rule. An allowed request can still fail an identity check or be refused
-by the provider. The preview creates no activity record.
+[Effective rules](README.md#review-permissions) and the [preview](README.md#preview-other-providers)
+use the same [provider compilers](internal/access/access.go) as live requests.
+Both text and JSON identify the rule, revision, source, condition, scope and
+next step. A permitted request can still fail a live identity, access or
+state check. The preview creates no activity record.
 
-Extend this pattern to each capability. Derive a short human explanation
-and structured agent feedback from the same decision. Include the rule
-ID, revision and source. Show the applicable scope, decisive condition,
-effect and next permitted step.
-Use stable codes so that an agent can act without parsing prose. Record
-enough sanitized references to trace a decision to the rules and strategy
-used, keeping the outcome separate. Keep rejected arguments, credentials
-and raw results out of the explanation and activity log.
+For example, consider an ECS change session pinned to `staging`. An agent
+proposes `ecs worker desired=3`. Offline, `changes.propose` returns `review`,
+the rollout and recovery revisions, `host_approval` and
+`check_recovery_to_zero`. Only a live inspection can reveal that the service
+currently has zero desired tasks. The [host review](README.md#review-in-a-separate-host-terminal)
+then shows the increase and requires separate confirmation of a possible
+return to zero. The plan binds that confirmation to `ecs worker` and the
+rollback direction. A submitted proposal alone cannot authorize a write.
 
-For example, consider an ECS change session pinned to `staging`. The
-operator sees that `worker` has zero desired tasks. The agent proposes
-`ecs worker desired=3`. Today's [review](README.md#review-in-a-separate-host-terminal)
-requires a separate confirmation even though the proposed count is positive.
-The following illustrates a future change explanation using synthetic data.
-
-> **Review required.** Scale `worker` in `staging` from 0 to 3 tasks.
-> Recovery could stop all tasks. The operator must separately confirm
-> that return to zero. No write has run.
-
-```json
-{
-  "rule": "ecs.scale", "revision": 1, "source": "built-in",
-  "decision": "review", "cluster": "staging", "service": "worker",
-  "desired": {"before": 0, "after": 3},
-  "requires": ["host_approval", "confirm_recovery_to_zero"],
-  "next": "check_status"
-}
-```
+Use `permit status --events` and `permit status --request ID` on the host
+to follow the recorded decision, plan, acceptance, readiness and any
+recovery. Retain the original references and reason even if a future
+built-in catalog changes. Keep rejected arguments and raw results private.
 
 In an ordinary AWS read session the agent can inspect the service and
 cannot propose this change. Direct `aws ecs update-service` calls are
@@ -241,8 +235,8 @@ verified execution must remain distinguishable in every view.
   with applicable machine, organization, checkout, account, environment
   and session limits. A matching denial wins. Deny unknown capabilities
   and requests missing required scope. Show which constraint decided the
-  result. The format for composing presets remains open. Keep the team's
-  identity provider and IAM.
+  result. Native AWS scopes currently select one built-in preset and can
+  exclude individual rule IDs. Keep the team's identity provider and IAM.
 - Distinguish allow, notify, review and deny. Observation reports what it
   saw. Enforcement requires a trusted boundary. Unknown operations should
   not become permitted merely because the operator has broad credentials.
@@ -278,7 +272,7 @@ have been observed on real infrastructure.
 ## Where a request runs
 
 The native proxies already exchange requests and replies through
-[per-session files](broker.go). The [launcher](local.go) selects the
+[per-session files](internal/ipc). The [launcher](internal/broker/launch.go) selects the
 trusted handler. This works with networking disabled in the sandbox.
 Only operations submitted to the broker are mediated.
 

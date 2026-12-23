@@ -12,18 +12,18 @@ it may use, correct a typo on its own and continue other work after a
 refusal? Can the developer tell what was allowed and what actually ran
 without reading the whole conversation?
 
-1. Use [`permit explain`](README.md#preview-an-aws-request-offline) to
-   check a candidate AWS request. Compare the terminal explanation with
-   `--json` and the broker decision in an offline test. Use
-   `permit status --events` for actual broker activity.
-2. Turn a confusing decision or unnecessary interruption into a minimal
-   synthetic test case. Measure how often the developer has to intervene
-   on the same task after a change. Keep grants explicit.
-3. Give the [permission model](DESIGN.md#policy-and-approval-semantics)
-   priority as coverage grows. Let people and agents inspect effective
-   rules, preview a change to those rules and trace earlier decisions to
-   the applicable revisions. Extend explanations to the grants and change
-   reviews that cause the most uncertainty in daily use.
+1. Use [`permit rules`](README.md#review-permissions) and
+   [`permit explain`](README.md#preview-other-providers) to check one task
+   across grants. Use `permit status --events` and `--request ID` to compare
+   the actual request, approved names, host operations and outcome. Check
+   whether a developer can tell what was inspected without reading a transcript.
+2. Turn confusing decisions into synthetic regression cases. Measure how
+   often developers intervene after a refusal or a changed rule. The
+   [architecture guide](ARCHITECTURE.md) links the end-to-end fixtures.
+3. Exercise `rules --diff` during real upgrades. Test whether broader fields,
+   removals and changed revisions are easy to spot. Evaluate a decision-level
+   comparison of candidate presets and strategy changes across releases.
+   Per-plan approval already binds rollout and recovery revisions.
 
 ## AWS program proxy and sandbox
 
@@ -35,7 +35,8 @@ still needs review of actual IAM grants, alternate credential sources,
 agent network access and real hosted sessions. Preserve offline denial
 tests for each new action and output field.
 
-The native path now supports optional ECS pins, scoped ARN inputs, distinct
+The native path now supports ECS diagnostics and broader metadata presets,
+explicit exclusions, optional ECS pins, scoped ARN inputs, distinct
 usage and policy errors, opt-in Bash/Zsh functions and persistent local
 session summaries. Use `permit status --events` to review broker activity.
 This history is separate from transcript import. The next acceptance check
@@ -116,9 +117,9 @@ and sandbox enforcement. SDK calls require separate coverage.
 
 ### A library of tested rules and strategies
 
-Invest over time in the policies, deployment procedures and rollback
-strategies included with Permit. Start with the existing Kubernetes and
-ECS rollout checks. For each supported environment and permission level,
+The built-in library now includes versioned Go rules, provider rollout
+checks and conditional recovery. Expand its examples with provider evidence
+from authorized trials. For each supported environment and permission level,
 show which steps are possible, what needs approval and when to stop.
 Test a successful rollout, insufficient access, drift, confirmed failure
 and a lost reply. Include expected decisions and recovery outcomes with

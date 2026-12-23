@@ -16,6 +16,11 @@ request and returns limited results. Choose a workflow per session.
   reads with an identity check before each live service call.
   [Preview a request offline](#preview-an-aws-request-offline) before setup.
 
+Use [`permit rules`](#review-permissions) to see available operations,
+[`permit explain`](#preview-other-providers) to check one request and
+[`permit status --events`](#review-saved-activity) to follow what happened.
+The [architecture guide](ARCHITECTURE.md) maps those commands to the code.
+
 No tool server, shell startup edits, repository hooks or persistent agent
 configuration are required.
 
@@ -42,6 +47,58 @@ To build from a checkout with Go 1.24+, run `go install .` and put your Go
 bin directory on PATH. You can also run `go build .` and use `./permit`
 in place of `permit` below.
 
+**Development reset.** This version reads private state under
+`~/Library/Application Support/Permit/v1`. Older prototype scopes, grants,
+history and recovery files stay untouched and are ignored. Finish outstanding
+reviews and recoveries with the original build before switching. Run setup
+again and recreate any named grants you still want.
+
+## Review permissions
+
+You can inspect a built-in preset without a checkout, login or provider calls.
+
+```sh
+permit rules --preset ecs-diagnostics --cluster staging
+permit rules --preset aws-metadata --deny aws.iam.list-roles --json
+```
+
+The default **`ecs-diagnostics`** includes identity, cluster, service, task,
+task definition and container instance reads for ECS diagnosis. The broader
+**`aws-metadata`** adds account-wide and global inventory. Use Ctrl-R in
+setup to switch presets. A cluster pin limits cluster-specific ECS operations.
+Account-level operations such as listing clusters remain separate.
+
+Use `--deny` with comma-separated rule IDs on an explicit AWS selection.
+Exclusions win, even for the steps of `aws ecs service-status`. Disabling
+either `aws.ecs.list-services` or `aws.ecs.describe-services` removes that
+summary too. Disabling the public STS read leaves the host identity check in
+place. Unknown presets, duplicate exclusions and unknown IDs are refused.
+
+```sh
+permit rules
+permit rules --json
+permit rules --diff
+permit rules --grant web kubectl
+permit rules --diff --grant reporting redshift
+permit rules --ecs staging --kubectl web changes
+```
+
+On the host, `permit rules` uses the checkout. Use `--grant NAME` with
+`kubectl`, `mysql`, `redshift` or `git` for a named grant. For a change
+session select one or both platforms. Inside any mediated session, `rules`
+uses the broker's active permissions and rejects scope overrides. Each
+entry includes a stable ID, revision, effect, limits and examples. The
+JSON snapshot includes a digest for comparison with explanations and history.
+
+The host saves the accepted rule definitions with each scope and grant.
+After a definition changes, `--diff` shows changes to the scope, exclusions
+and rules, including old and new fields. Execution stays paused for that saved
+selection until you accept the current definitions. Review the diff, then
+use `permit setup` in the saved directory or repeat a complete `local --save`.
+For a named grant, revoke it and save a replacement. Change strategies
+are reviewed with each concrete plan. A changed strategy invalidates the
+old plan for approval and recovery.
+
 ## Local AWS reads on macOS
 
 Launch from the directory where you want the agent to work. Bare `permit`
@@ -57,7 +114,8 @@ after you save. Use `permit setup` to configure access without launching.
 
 If you already set up another checkout, **reuse its scope with one approval**.
 Use ↑/↓ to review saved scopes. Check the directory, profile, account,
-region, ECS limit and role ID. Press `y` to verify with STS. For a pinned
+region, ECS limit, preset and role ID. Press `r` to read the rules and
+exclusions, then Esc to return. Press `y` to verify with STS. For a pinned
 role, a match saves a copy for this directory and continues. An account-only
 scope requires a second confirmation of the identity and pins the role if
 available. Press `n` for fresh setup or Esc to cancel from the reuse screen.
@@ -71,10 +129,12 @@ do not update or revoke the others. No checkout receives access automatically.
 
 1. Review the intended permissions with your AWS administrator. Run
    `permit policy --region eu-central-1` to print a JSON **allow policy
-   template**. It makes no cloud calls or IAM changes. Remove unnecessary
-   operations. The template uses `Resource: "*"`, restricts regional actions
-   by requested region and lists global actions separately. It cannot revoke
-   other grants or impose Permit's field projection, ECS pin or result limits.
+   template**. Supply the same `--preset`, `--cluster` and `--deny` options
+   as your intended scope. This offline command defaults to ECS diagnostics
+   and never opens a saved checkout. The template uses `Resource: "*"`,
+   restricts regional actions by requested region and groups global actions
+   separately when selected. Remove unnecessary actions. The template cannot
+   revoke other grants or impose Permit's field projection, ECS pin or result limits.
    Some underlying APIs return sensitive data to the host before filtering.
 2. Install AWS CLI v2 at `/opt/homebrew/bin/aws` or `/usr/local/bin/aws`.
    Sign in to a trusted named profile outside Permit. Independently confirm
@@ -85,8 +145,7 @@ do not update or revoke the others. No checkout receives access automatically.
    enter any missing values and choose an optional ECS cluster. Leave
    the cluster empty for **any cluster in the selected region**. Enter a
    name to pin cluster-specific calls, or `-` for listing only. Existing
-   listing-only settings reopen as `-` and keep their restriction. The old
-   `*` spelling still works for all clusters.
+   listing-only settings reopen as `-`. Use Ctrl-R to switch presets.
    This setting does not restrict other services or account-level ECS reads.
 4. Review the scope, press `y` to check STS, then review the returned identity
    and press `y` to save. For an assumed role, Permit pins its unique role ID
@@ -94,7 +153,7 @@ do not update or revoke the others. No checkout receives access automatically.
    A successful check does not verify IAM permissions.
 5. Run `permit doctor` to check local programs, denial rules and STS identity.
    Missing optional launchers are informational. Try a filtered live read
-   with `permit inspect ec2 describe-vpcs` before launching an agent.
+   with `permit inspect ecs list-clusters` before launching an agent.
 
 To preview discovery without a terminal, AWS CLI, network calls or writes,
 run `permit setup --scan` or `permit setup --scan --json`. These commands
@@ -114,15 +173,14 @@ including credentials-only profiles. Switching profiles clears the previous
 account, region and ECS scope before applying suggestions. Reopening setup
 preserves the checkout's existing values until you change them.
 
-The private settings file in `~/Library/Application Support/Permit` is keyed
+The private settings file in `~/Library/Application Support/Permit/v1` is keyed
 by physical directory. It contains the scope and optional role ID. No keys,
 tokens or role session names are saved. Setup always edits the current
 directory. Launchers, the console, `doctor`, `inspect` and `local --show`
 use the nearest saved scope up to and including the first directory with a
 `.git` entry. Lookup stops before the home directory or filesystem root.
 Nested repositories and linked worktrees can reuse a scope after approval. A subdirectory
-launch keeps that subdirectory as the workspace. Legacy settings retain
-account-only checks until you repeat setup.
+launch keeps that subdirectory as the workspace.
 
 For noninteractive configuration, `local --save` validates the syntax and
 writes settings without calling AWS. Supply `--role-id` with the expected
@@ -135,7 +193,8 @@ listing only. This default applies to the native broker. The separate
 container experiment still requires explicit inventory selection.
 
 ```sh
-permit local --save --profile diagnostics --account 123456789012 --region eu-central-1 --cluster staging
+permit local --save --profile diagnostics --account 123456789012 --region eu-central-1 \
+  --cluster staging --preset ecs-diagnostics --deny aws.ecs.describe-tasks
 permit local --show
 permit doctor
 ```
@@ -155,6 +214,7 @@ permit explain --json aws ecs describe-services --cluster staging --services api
 To try a hypothetical scope before setup, supply both `--account` and
 `--region` **before** `aws` on the host. An optional `--cluster` there
 limits the scope. Omit it for all clusters or use `-` for listing only.
+You can also supply `--preset` and `--deny` before `aws`.
 Options **after** `aws` belong to the request. This example tests a
 production read against a staging pin.
 
@@ -164,27 +224,50 @@ permit explain --account 123456789012 --region eu-central-1 --cluster staging \
 ```
 
 ```text
-DENY [scope] · aws ecs list-services · aws.ecs.cluster
-ECS cluster outside session scope
-Scope · hypothetical · account …9012 · eu-central-1 · ECS staging
-Offline preview · no AWS calls · identity and IAM unverified
+DENY [scope] · ecs list-services · aws.ecs.list-services v1 · built-in
+aws.ecs.cluster · ECS cluster outside session scope
+Scope · hypothetical · account …9012 · eu-central-1 · ECS staging · ecs-diagnostics
+Effective policy 2522932f885866eae956ff09eb5de556870d86fa624cd57637fb3afb4f3228b0
+Next · check_rules
+Offline preview · no provider calls · live checks still required
 ```
 
-The JSON result includes `decision`, `code`, `rule`, a short `reason` and
-the recognized `action` or `unknown`. Use the codes to decide what to do.
+The JSON result includes `decision`, `code`, `rule`, `revision`, `source`,
+`condition`, `reason`, `next` and a recognized `action` or `unknown`.
+A compiled request also identifies the relevant scope and `policyDigest`.
 
 | Decision | Code | Exit | Next step |
 | --- | --- | --- | --- |
 | `allow` | `allow` | 0 | Review the possible AWS actions and selected fields. Live checks still apply. |
+| `review` | `review` | 0 | Propose the plan for live checks and separate host approval. |
 | `invalid` | `usage` | 2 | Correct the syntax of the same read. |
 | `deny` | `scope` or `policy` | 3 | Stop this request. Continue unrelated work. |
 
 Permit checks local `--query` and `--output` syntax before the broker rules.
 The field list describes what can reach the client before that formatting.
-No query runs against data. A preview makes no AWS calls, saves no settings
-and adds no read to activity history. A missing scope or unavailable session
-stops the preview. It covers the AWS read proxy only. Change proposals,
-Kubernetes and database grants have their own rules.
+A preview makes no provider calls, saves no settings, submits no proposal
+and adds no event to activity history. A missing scope or unavailable
+session stops the preview.
+
+### Preview other providers
+
+Select a saved grant on the host. Pass SQL and change proposals on stdin.
+Inside a matching session omit the host selectors.
+
+```sh
+permit explain --grant web kubectl get deployments
+permit explain --grant site git push origin agent/docs
+echo 'SELECT count(*) FROM orders' | permit explain --grant shop mysql query
+echo 'SELECT count(*) FROM reports.orders' | permit explain --grant reporting redshift query
+printf 'kube api replicas=3\necs worker desired=0\n' |
+  permit explain --json --kubectl web --ecs staging changes propose
+```
+
+Git preview checks the selected remote and destination branch. Pushes still
+need live repository, commit and fast-forward checks. A change preview
+reports the rollout and recovery revisions, host approval and zero-count
+requirements. Only live inspection can determine whether restoring the
+previous count would return a target to zero.
 
 ### Use your usual agent commands
 
@@ -236,7 +319,8 @@ system prompt. No agent configuration files are edited by Permit.
 | `l` | Launch an agent or Zsh. Exit the child to resume the console |
 | `a` then `h` | Review up to 200 in-memory events, then open saved sessions |
 | `t` / `r` in saved sessions | Toggle individual events or totals / refresh |
-| `s` | Edit AWS settings |
+| `r` in the read list or scope review | Inspect effective rules, examples and exclusions |
+| `s` | Edit AWS settings. Ctrl-R switches the preset on the form |
 | `?` / Esc / `q` | Help, back or quit |
 
 Use a terminal at least 52 columns by 16 rows. Wider terminals show IAM
@@ -259,16 +343,16 @@ pointing to Permit. Both agents get its absolute path for shells that reset
 PATH. Exit stops the broker. Ordinary sessions outside Permit are unchanged.
 Respect agent approval prompts. No permissions are auto-approved by Permit.
 
-- `aws help`, `aws eks help` and `aws eks describe-cluster help` show the
+- `aws help`, `aws ecs help` and `aws ecs describe-services help` show the
   catalog, syntax and fields. In a clean environment help can show the full
   catalog. The host enforces the active scope on every read.
-- The 72 AWS operations include ECS, EKS, EC2 networking, load balancers,
+- The full `aws-metadata` catalog covers 72 operations including ECS, EKS, EC2 networking, load balancers,
   RDS, CloudFormation, Lambda and S3 bucket inventory. Use one value per
   option except `ecs describe-services --services`, which accepts 1–10
   space-separated values. Both `--name value` and `--name=value` work for
   single values. Matching `--region`, `--no-cli-pager` and JSON output are supported.
   Writes, credentials, object contents, log events, endpoint overrides and
-  unknown options are denied. See [policy.go](policy.go) for exact coverage.
+  unknown options are denied. See [the AWS definitions](internal/aws) for exact coverage.
 - The session proxy applies `--query` (JMESPath) and `--output json|text`
   locally **after** filtering. Text is intended for simple scalar and
   tabular selections. Querying an omitted field can return null. The console
@@ -317,37 +401,54 @@ on retry.
 permit status
 permit status --since 2h --events
 permit status --json
+permit status --request rq-abcdefghijklmnopqrst --json
 ```
 
-The report includes sessions with activity in the last 24 hours by default,
-newest first. Times are UTC. Totals cover the whole selected session.
-`--events` shows individual outcomes in order. In the console press `a`,
-then `h`, then `t` for events.
+The default view summarizes whole sessions with activity in the last
+24 hours, newest first. Times are UTC. Use `--events` to find the
+host-generated `rq-…` ID and replace the example above. `--request ID`
+searches retained history unless you specify `--since`. It includes just
+that request and its linked events. In the console press `a`, then `h`,
+then `t` to see events.
 
-The host records native launches, console reads and `permit inspect` requests
-under `~/Library/Application Support/Permit/history`. Setup and doctor
-checks, local formatting errors and transcript imports
-stay out of this history. A read counts one successful broker request,
-including any internal identity checks, pagination or batches. Service row
-counts can include repeated results. Partial responses are flagged.
-These records cannot establish which results the agent used or whether
-other tools changed infrastructure.
+Each private file in `~/Library/Application Support/Permit/v1/history`
+records the launcher, safe directory basename, provider, public scope,
+effective rule references and policy digest. The broker syncs its decision
+before dispatch and the outcome before releasing data. A read counts once
+even when it needs multiple identity checks or service calls. The event view
+identifies the calls separately. Partial results, incomplete files and
+missing outcomes are visible. An interrupted write needs a live check.
 
-Each private session file contains timestamps, launcher, a safe directory
-basename, provider or AWS account suffix and region, recognized operation names,
-decisions, outcomes and counts. Unknown actions are labeled `unknown`.
-Change sessions also retain the set ID, plan and state fingerprints,
-ordered target names, operation types and outcomes. Git sessions retain
-approved branch names, pushed commit hashes and counts. Activity events exclude
-prompts, raw arguments, image versions, reviewer feedback, response values
-and credentials. A [private recovery record](#manual-rollback) alongside
-the journal holds the approved plan, including versions.
-It syncs the decision before executing a broker read and the outcome before
-returning data. Recording failures stop protected reads. A pending read
-without a recorded outcome after interruption is marked `unconfirmed`.
-On session creation Permit prunes closed files older than 30 days or beyond
-a 1 GiB history budget, oldest first. Active files can exceed this budget.
-History stays on this Mac and has no independent integrity guarantee.
+**Resource names can be sensitive.** The detailed view distinguishes
+approved request targets from names returned in projected data. It can show
+an ECS service, a queue name, a namespace and pod, the container selected
+for logs, an approved database relation or Git branches. For a batched
+read, compare the targeted names with the names returned. A resource name
+establishes what the broker requested or returned. It cannot establish
+which results an agent used.
+An unsupported name format can be omitted. Denied requests retain a known
+action or `unknown` and the reason, without rejected arguments.
+
+A change proposal links the request to its `cs-…` set, plan digest, strategy
+revisions, ordered targets, requested counts, per-target zero confirmations,
+approval, readiness and any recovery. A `submitted` outcome acknowledges
+submission. Follow the subsequent change events for the final state.
+Repeated proposals (`existing`) and session status queries include the
+original request ID in `changeRequest`. Use `permit status --request ID`
+to compare the plan digest and any later manual recovery digest with the
+host reviews. Git pushes record branch, commit hash and count, or
+`unchanged` when the remote was already current.
+
+Activity events exclude prompts, raw arguments, SQL, log lines, arbitrary
+result values, image versions, reviewer feedback and credentials. A
+[private recovery record](#manual-rollback) alongside the journal contains
+the approved plan including versions. Setup, doctor, previews, client-side
+formatting and transcript imports are outside this record.
+
+Recording failures stop protected work. When opening a session, Permit
+prunes closed files older than 30 days or beyond a 1 GiB history budget,
+oldest first. Active files can exceed this budget. History stays on this
+Mac and has no independent integrity guarantee.
 
 ### Local trust boundary
 
@@ -399,7 +500,7 @@ For development, run `go test -race ./...` and `go vet ./...`. On macOS,
 after `go build .`, run the native tests with Codex and Claude installed.
 
 ```sh
-PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' .
+PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' ./internal/broker
 ```
 
 This runs deterministic
@@ -424,7 +525,8 @@ approved writes using your existing login. **Approval starts real changes.**
 
 Choose either platform or both. Reuse a [Kubernetes grant](#kubernetes-on-macos)
 and a [saved AWS scope](#start-in-a-new-repository) as needed. For ECS, the
-checkout must have a pinned assumed role and permit the specific cluster.
+checkout must have a pinned assumed role and permit the specific cluster,
+`ecs describe-services` and `ecs describe-task-definition`.
 An all-clusters scope can be narrowed at launch. Listing-only access cannot.
 Replace the example names with yours.
 
@@ -482,7 +584,8 @@ permit changes review ID
 permit changes status ID
 ```
 
-Check the workspace, session, identities, target order, counts, versions,
+Check the request ID, rule and strategy revisions, effective policy digest,
+workspace, session, identities, target order, counts, versions,
 warnings and **automatic rollback plan**. The interactive review shows the
 plan again. Type the displayed
 `approve` code to approve the **entire set once**, `reject` with optional
@@ -773,8 +876,9 @@ more data over time. There is no cumulative session budget.
   stores, helper caches, network access and alternate tools. Only requests
   sent through Permit are mediated.
 - On the host, use `permit status --events` to review activity and
-  `permit kubectl revoke web-logs` to stop new reads. Permit history omits
-  command arguments, pod names and log text. An authorized request can
+  `permit kubectl revoke web-logs` to stop new reads. Permit history includes
+  approved namespace, pod and selected container names. It excludes log lines
+  and raw arguments. An authorized request can
   finish after revocation, and data already shared stays with the recipient.
 
 ## MySQL reads on macOS
@@ -882,7 +986,7 @@ AWS or MySQL privileges or recall data already returned.
   strip common database environment variables and protect known local files
   including `~/.my.cnf`, `~/.mylogin.cnf`, `~/.mysql_history` and `~/.mysqlsh`.
   Check for alternative credentials, workspace secrets and other integrations.
-  Permit history excludes SQL, returned values and tokens. SQL and results
+  Permit history retains approved relation names and excludes SQL, returned values and tokens. SQL and results
   pass through temporary session files. Agent transcripts, shell history,
   CLI history and server logs may retain sensitive information.
 
@@ -989,7 +1093,8 @@ The [local trust boundary](#local-trust-boundary) applies. Redshift sessions
 also strip common PostgreSQL and database environment variables and protect
 `~/.pgpass`, `~/.pg_service.conf` and `~/.postgresql`. Check for alternate
 credentials, workspace secrets and other integrations. SQL and rows pass
-through temporary session files. Permit activity records exclude both.
+through temporary session files. Permit records the approved relation name
+and excludes SQL and rows from activity history.
 Shell history, AWS CLI history, database logs and agent transcripts may
 retain sensitive data. Disable CLI history and protocol debugging before use.
 
