@@ -44,24 +44,37 @@ func render(t *testing.T, c *console, w, h int) string {
 	return out.String()
 }
 
-func TestConsoleDemo(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	c := newConsole("", "", scope{}, false, false)
-	if !strings.Contains(render(t, c, 80, 24), "Welcome") {
-		t.Fatal("missing onboarding")
+func TestConsoleFirstRun(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	c := newConsole(home, cwd, scope{}, false)
+	if c.page != setupPage || c.work != nil || c.journal != nil || !strings.Contains(render(t, c, 80, 24), "SETUP") {
+		t.Fatal(c)
 	}
-	press(c, "d/status\r\r")
-	if !c.offline || c.mode != ":" || c.text != "aws ecs service-status --cluster demo" || c.work != nil {
+	press(c, "\x1b")
+	if !c.quit || c.scope.Profile != "" {
+		t.Fatal("cancellation should exit without a scope")
+	}
+	if _, err := settings(home, cwd, nil); !errors.Is(err, errNoSettings) {
+		t.Fatal(err)
+	}
+}
+
+func TestConsoleReadsAndDenials(t *testing.T) {
+	c := newConsole(t.TempDir(), t.TempDir(), testScope, false)
+	press(c, "/ecs service-status\r\r")
+	if c.mode != ":" || c.text != "aws ecs service-status --cluster demo" || c.work != nil {
 		t.Fatal(c)
 	}
 	press(c, "\r")
 	if c.work == nil {
 		t.Fatal("read did not start")
 	}
-	c.finish(c.work(context.Background()))
+	defer c.journal.close(false)
+	data, err := (broker{testScope, fixtureRead}).tracked(strings.Fields("ecs service-status --cluster demo"), c.journal)
+	c.finish(completion{data: data, err: err})
 	for _, size := range [][2]int{{52, 16}, {80, 24}, {120, 30}} {
 		text := render(t, c, size[0], size[1])
-		if !strings.Contains(text, "DEMO") || !strings.Contains(text, "Response") {
+		if !strings.Contains(text, "LIVE") || !strings.Contains(text, "Response") {
 			t.Fatal(text)
 		}
 	}
@@ -88,7 +101,7 @@ func TestConsoleDemo(t *testing.T) {
 
 func TestConsoleSetupReview(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
-	c := newConsole(home, cwd, scope{}, false, true)
+	c := newConsole(home, cwd, scope{}, true)
 	press(c, "audit\r1234\reu-central-1\r*\r")
 	if c.page != setupPage || c.notice == "" || c.work != nil {
 		t.Fatal(c)
@@ -130,7 +143,7 @@ func TestConsoleScopeAndScreens(t *testing.T) {
 	for _, cluster := range []string{"", "prod", "*"} {
 		s := testScope
 		s.Cluster = cluster
-		c := newConsole("", "", s, false, false)
+		c := newConsole("", "", s, false)
 		keys := c.reads()
 		if slices.Contains(keys, "ecs describe-services") != (cluster != "") || !slices.Contains(keys, "eks list-nodegroups") {
 			t.Fatal(keys)
@@ -146,28 +159,28 @@ func TestConsoleScopeAndScreens(t *testing.T) {
 	}
 }
 
-func TestOfflineConsoleCommands(t *testing.T) {
-	home := t.TempDir()
-	path := filepath.Join(home, "aws")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n/usr/bin/touch "+filepath.Join(home, "started")), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", home)
-	var out bytes.Buffer
-	if err := workspaceCommand(strings.Fields("inspect --demo ecs list-clusters"), &out); err != nil || !json.Valid(out.Bytes()) {
-		t.Fatal(err, out.String())
-	}
-	out.Reset()
-	for _, line := range []string{"inspect --demo s3api get-object", "inspect --demo ecs list-clusters --profile p", "inspect --demo ecs list-services --cluster other", "inspect --demo ec2 describe-vpcs", "doctor --demo bad"} {
-		if err := workspaceCommand(strings.Fields(line), &out); err == nil || out.Len() != 0 {
-			t.Fatal(line, err, out.String())
+func TestRemovedModes(t *testing.T) {
+	// Old invocations must fail before any host CLI, container or UI starts.
+	t.Setenv("PATH", t.TempDir())
+	for line, want := range map[string]string{
+		"inspect --demo ecs list-clusters": consoleUsage,
+		"doctor --demo":                    consoleUsage,
+		"console --demo":                   consoleUsage,
+		"status --demo":                    statusUsage,
+		"local --demo sh":                  localUsage,
+		"local --demo codex --version":     localUsage,
+		"shell-init --local --demo":        "usage: permit shell-init --local",
+		"run sh":                           containerUsage,
+		"run --online codex":               containerUsage,
+		"shell-init":                       containerUsage,
+		"shell-init --online":              containerUsage,
+	} {
+		if err := run(strings.Fields(line)); err == nil || err.Error() != want {
+			t.Errorf("%s: %v", line, err)
 		}
 	}
-	if err := workspaceCommand([]string{"doctor", "--demo"}, &out); err != nil || !strings.Contains(out.String(), "PASS") {
-		t.Fatal(err, out.String())
-	}
-	if _, err := os.Stat(filepath.Join(home, "started")); !os.IsNotExist(err) {
-		t.Fatal("host called in demo")
+	if strings.Contains(usage, "--demo") || strings.Contains(statusUsage, "--demo") {
+		t.Fatal("obsolete option in help")
 	}
 }
 
@@ -243,7 +256,7 @@ esac
 	old := trustedAWSPaths
 	defer func() { trustedAWSPaths = old }()
 	trustedAWSPaths = []string{cli}
-	c := newConsole(home, cwd, scope{}, false, false)
+	c := newConsole(home, cwd, scope{}, false)
 	complete := func() {
 		t.Helper()
 		if c.work == nil {
@@ -255,7 +268,7 @@ esac
 		}
 		c.finish(r)
 	}
-	press(c, "s\x10")
+	press(c, "\x10")
 	complete()
 	if c.page != chooseProfile || !slices.Equal(c.choices, []string{"audit"}) {
 		t.Fatal(c.choices)
@@ -275,10 +288,14 @@ esac
 	if err != nil || got.RoleID != "AROA12345678901234567" {
 		t.Fatal(got, err)
 	}
+	var checks bytes.Buffer
+	if err := doctor(&checks, home, got); err != nil || !strings.Contains(checks.String(), "PASS  account matched") {
+		t.Fatal(err, checks.String())
+	}
 	// A second checkout can use the same verified role with a single y.
 	first := c
 	other := t.TempDir()
-	c = newConsole(home, other, scope{}, false, true)
+	c = newConsole(home, other, scope{}, true)
 	if c.page != reuse || c.work != nil {
 		t.Fatal(c)
 	}
@@ -297,14 +314,14 @@ esac
 	if err := c.journal.close(false); err != nil {
 		t.Fatal(err)
 	}
-	r := readSessions(t, home, false)
+	r := readSessions(t, home)
 	if len(r.Sessions) != 1 || r.Sessions[0].Partial != 1 || r.Sessions[0].Reads != 1 || r.Sessions[0].Agent != "console" {
 		t.Fatal(r)
 	}
 }
 
 func TestCommandEditing(t *testing.T) {
-	c := newConsole("", "", demoScope, true, false)
+	c := newConsole(t.TempDir(), t.TempDir(), testScope, false)
 	press(c, ":ecs list-clustes")
 	c.key(tcell.NewEventKey(tcell.KeyLeft, 0, 0), 24)
 	press(c, "r")
@@ -315,6 +332,7 @@ func TestCommandEditing(t *testing.T) {
 	if c.work == nil {
 		t.Fatal(c.notice)
 	}
+	c.journal.close(false)
 }
 
 func TestOmissionNotice(t *testing.T) {
@@ -324,7 +342,7 @@ func TestOmissionNotice(t *testing.T) {
 		`{"_permitOmitted":["Vpcs.State"],"_permitTruncated":true}`: "Partial result · values withheld",
 		`{"Vpcs":[]}`: "",
 	} {
-		c := newConsole("", "", scope{}, true, false)
+		c := newConsole("", "", testScope, false)
 		c.finish(completion{data: []byte(data)})
 		if want == "" && c.notice != "" || !strings.Contains(c.notice, want) || len([]rune(c.notice)) > 52 {
 			t.Fatal(data, c.notice)

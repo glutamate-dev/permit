@@ -133,7 +133,7 @@ func TestRedshiftTransport(t *testing.T) {
 	defer dir.Close()
 	calls := 0
 	b := broker{g.AWS, func(...string) ([]byte, error) { calls++; return nil, errors.New("login expired") }}
-	j := testJournal(t, home, false)
+	j := testJournal(t, home)
 	if err := saveGrant(home, g); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestRedshiftTransport(t *testing.T) {
 			t.Fatal("activity leak")
 		}
 	}
-	r := readSessions(t, home, false)
+	r := readSessions(t, home)
 	if len(r.Sessions) != 1 || r.Sessions[0].Blocked != 2 || r.Sessions[0].Failed != 1 || r.Sessions[0].Reads != 1 {
 		t.Fatal(r)
 	}

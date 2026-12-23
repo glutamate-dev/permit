@@ -2,14 +2,32 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 )
 
+const serviceFixture = `{"services":[{"clusterArn":"cluster/demo","serviceName":"api","status":"ACTIVE","desiredCount":4,"runningCount":1,"pendingCount":3,"deployments":[{"status":"PRIMARY","runningCount":0,"rolloutState":"FAILED"}]}]}`
+
+func fixtureRead(args ...string) ([]byte, error) {
+	const prefix = "arn:aws:ecs:eu-central-1:000000000000:"
+	switch strings.Join(args, " ") {
+	case "sts get-caller-identity":
+		return []byte(`{"Account":"000000000000"}`), nil
+	case "ecs list-clusters":
+		return []byte(`{"clusterArns":["` + prefix + `cluster/demo"]}`), nil
+	case "ecs list-services --cluster demo":
+		return []byte(`{"serviceArns":["` + prefix + `service/demo/api"]}`), nil
+	case "ecs describe-services --cluster demo --services api":
+		return []byte(serviceFixture), nil
+	}
+	return nil, errors.New("unexpected fixture request")
+}
+
 func TestProjection(t *testing.T) {
-	data := strings.Replace(demo, `"serviceName"`, `"events":[{"message":"private"}],"serviceName"`, 1)
+	data := strings.Replace(serviceFixture, `"serviceName"`, `"events":[{"message":"private"}],"serviceName"`, 1)
 	s, err := project([]byte(data))
 	if err != nil {
 		t.Fatal(err)
@@ -18,7 +36,7 @@ func TestProjection(t *testing.T) {
 	if strings.Contains(string(b), "private") || s.Cluster != "demo" || s.Service.Name != "api" {
 		t.Fatal(string(b))
 	}
-	for _, bad := range []string{"{}", `{"services":[{},{}]}`, strings.Replace(demo, "{", `{"failures":[{}],`, 1), strings.Replace(demo, "api", "bad name", 1)} {
+	for _, bad := range []string{"{}", `{"services":[{},{}]}`, strings.Replace(serviceFixture, "{", `{"failures":[{}],`, 1), strings.Replace(serviceFixture, "api", "bad name", 1)} {
 		if _, err := project([]byte(bad)); err == nil {
 			t.Error("accepted invalid snapshot")
 		}
@@ -26,7 +44,7 @@ func TestProjection(t *testing.T) {
 }
 
 func TestScope(t *testing.T) {
-	s, err := project([]byte(demo))
+	s, err := project([]byte(serviceFixture))
 	if err != nil {
 		t.Fatal(err)
 	}

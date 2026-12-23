@@ -24,7 +24,7 @@ func TestLive(t *testing.T) {
 		case "ecs list-services --cluster demo":
 			return []byte(`{"serviceArns":[]}`), nil
 		case "ecs describe-services --cluster demo --services api":
-			return []byte(strings.Replace(demo, "cluster/demo", "arn:aws:ecs:eu-central-1:000000000000:cluster/demo", 1)), nil
+			return []byte(strings.Replace(serviceFixture, "cluster/demo", "arn:aws:ecs:eu-central-1:000000000000:cluster/demo", 1)), nil
 		}
 		t.Fatalf("unexpected call %s", cmd)
 		return nil, nil

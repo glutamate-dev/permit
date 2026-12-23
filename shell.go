@@ -11,16 +11,12 @@ import (
 
 // Static, reviewable functions work in Bash and Zsh. Even if the executable
 // disappears, a failed invocation cannot fall through to a bare agent.
-func localShellInit(w io.Writer, exe string, demo bool) error {
+func localShellInit(w io.Writer, exe string) error {
 	if !filepath.IsAbs(exe) || strings.ContainsAny(exe, "\r\n") {
 		return errors.New("expected an absolute Permit path")
 	}
-	mode := ""
-	if demo {
-		mode = " --demo"
-	}
 	for _, name := range []string{"claude", "codex"} {
-		if _, err := fmt.Fprintf(w, "%s() { command '%s' local%s %s \"$@\"; }\n", name, strings.ReplaceAll(exe, "'", "'\\''"), mode, name); err != nil {
+		if _, err := fmt.Fprintf(w, "%s() { command '%s' local %s \"$@\"; }\n", name, strings.ReplaceAll(exe, "'", "'\\''"), name); err != nil {
 			return err
 		}
 	}

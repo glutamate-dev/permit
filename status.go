@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const statusUsage = "permit status [--since 24h] [--demo] [--events] [--json]"
+const statusUsage = "permit status [--since 24h] [--events] [--json]"
 
 type actionCount struct {
 	Action string     `json:"action"`
@@ -61,7 +61,7 @@ func (s *sessionSummary) add(key, result string, timeline bool) {
 
 func (i sessionInfo) valid() bool {
 	if i.Provider == "kubectl" {
-		return slices.Contains([]string{"codex", "claude", "sh"}, i.Agent) && namePattern.MatchString(i.Project) && i.Account == "" && i.Region == "" && !i.Demo
+		return slices.Contains([]string{"codex", "claude", "sh"}, i.Agent) && namePattern.MatchString(i.Project) && i.Account == "" && i.Region == ""
 	}
 	return i.Provider == "" && slices.Contains([]string{"codex", "claude", "sh", "console", "inspect"}, i.Agent) &&
 		namePattern.MatchString(i.Project) && len(i.Account) == 4 && accountID.MatchString("00000000"+i.Account) &&
@@ -157,7 +157,7 @@ func summarize(f *os.File, timeline bool) (sessionSummary, error) {
 	return s, nil
 }
 
-func readActivity(home string, since time.Time, demoOnly, timeline bool) (activityReport, error) {
+func readActivity(home string, since time.Time, timeline bool) (activityReport, error) {
 	r := activityReport{Since: since.UTC(), Sessions: []sessionSummary{}}
 	dir, err := historyDir(home, false)
 	if err != nil || dir == "" {
@@ -190,7 +190,7 @@ func readActivity(home string, since time.Time, demoOnly, timeline bool) (activi
 			r.Unreadable++
 			continue
 		}
-		if !s.Last.Before(since) && (!demoOnly || s.Demo) {
+		if !s.LegacyDemo && !s.Last.Before(since) {
 			r.Sessions = append(r.Sessions, s)
 		}
 	}
@@ -212,7 +212,7 @@ func (r activityReport) text() string {
 		fmt.Fprintf(&out, "Warning · %s\n", quantity(r.Unreadable, "unreadable session file"))
 	}
 	if len(r.Sessions) == 0 {
-		out.WriteString("No recorded activity in this window. Try permit local --demo sh.\n")
+		out.WriteString("No recorded activity in this window.\n")
 		return out.String()
 	}
 	labels := map[string]string{"sh": "Zsh", "codex": "Codex", "claude": "Claude Code", "inspect": "Inspect", "console": "Console"}
@@ -220,8 +220,6 @@ func (r activityReport) text() string {
 		mode := "…" + s.Account + " " + s.Region
 		if s.Provider == "kubectl" {
 			mode = "Kubernetes"
-		} else if s.Demo {
-			mode = "DEMO"
 		}
 		fmt.Fprintf(&out, "\n%s  %s · %s · %s · %s\n", s.Last.Format("02 Jan 15:04"), labels[s.Agent], s.Project, mode, s.State)
 		fmt.Fprintf(&out, "  %s · %d blocked", quantity(s.Reads, "read"), s.Blocked)
@@ -261,7 +259,6 @@ func status(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	since := fs.Duration("since", 24*time.Hour, "recent activity")
-	demo := fs.Bool("demo", false, "only demo sessions")
 	timeline := fs.Bool("events", false, "show individual outcomes in time order")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
@@ -274,7 +271,7 @@ func status(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	report, err := readActivity(home, time.Now().Add(-*since), *demo, *timeline)
+	report, err := readActivity(home, time.Now().Add(-*since), *timeline)
 	if err != nil {
 		return err
 	}

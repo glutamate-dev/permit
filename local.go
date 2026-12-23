@@ -18,12 +18,12 @@ import (
 	"syscall"
 )
 
-const localUsage = `permit local [--demo] codex|claude|sh [agent options] [task]
+const localUsage = `permit local codex|claude|sh [agent options] [task]
 permit local --save --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID]
 permit local --show
 permit local --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID] codex|claude|sh [task]
 permit aws help
-permit shell-init --local [--demo]
+permit shell-init --local
 Codex    --model/-m, --no-alt-screen, resume [--last|ID], exec [--json]
 Claude   --model, --effort, --continue/-c, --resume/-r [ID], --print/-p,
          --output-format, --verbose, --name/-n
@@ -142,7 +142,6 @@ func local(args []string) error {
 func launchLocal(args []string, audit io.Writer) error {
 	flags := flag.NewFlagSet("local", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	offline := flags.Bool("demo", false, "offline fixtures")
 	save := flags.Bool("save", false, "save settings for this checkout")
 	show := flags.Bool("show", false, "show local settings")
 	var s scope
@@ -164,7 +163,7 @@ func launchLocal(args []string, audit io.Writer) error {
 	var disabled bool
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "save", "show", "demo":
+		case "save", "show":
 			if f.Value.String() == "false" {
 				disabled = true
 			}
@@ -175,7 +174,7 @@ func launchLocal(args []string, audit io.Writer) error {
 	}
 	s.Cluster = localCluster(s.Cluster)
 	if *save || *show {
-		if flags.NArg() != 0 || *offline || *show && flags.NFlag() != 1 {
+		if flags.NArg() != 0 || *show && flags.NFlag() != 1 {
 			return errors.New(localUsage)
 		}
 		if *save {
@@ -199,8 +198,7 @@ func launchLocal(args []string, audit io.Writer) error {
 	}
 	// Help/version probes still use the sandbox. They need no credentials,
 	// identity checks or history, even in a checkout with no scope yet.
-	if len(forward) == 1 && slices.Contains([]string{"--version", "--help", "-h"}, forward[0]) &&
-		(flags.NFlag() == 0 || *offline && flags.NFlag() == 1) {
+	if len(forward) == 1 && slices.Contains([]string{"--version", "--help", "-h"}, forward[0]) && flags.NFlag() == 0 {
 		if err := checkWorkspace(home, cwd); err != nil {
 			return err
 		}
@@ -209,7 +207,7 @@ func launchLocal(args []string, audit io.Writer) error {
 			return err
 		}
 		defer os.RemoveAll(dir)
-		cmd, err := sessionCommand(agent, forward, dir, home, cwd, "", true)
+		cmd, err := buildSession(agent, forward, dir, home, cwd, sessionOptions{})
 		if err != nil {
 			return err
 		}
@@ -219,15 +217,10 @@ func launchLocal(args []string, audit io.Writer) error {
 	if err = checkWorkspace(home, cwd); err != nil {
 		return err
 	}
-	if *offline {
-		if flags.NFlag() != 1 {
-			return errors.New("do not combine --demo with AWS settings")
-		}
-		s = demoScope
-	} else if flags.NFlag() == 0 {
+	if flags.NFlag() == 0 {
 		s, err = launchScope(home, cwd)
 		if errors.Is(err, errNoSettings) && len(forward) == 0 && interactive() {
-			c := newConsole(home, cwd, scope{}, false, true)
+			c := newConsole(home, cwd, scope{}, true)
 			c.startAfter = agent
 			if err := c.run(); err != nil {
 				return err
@@ -243,17 +236,17 @@ func launchLocal(args []string, audit io.Writer) error {
 	} else if err := s.validateLocal(); err != nil {
 		return errors.New(localUsage)
 	}
-	return runSession(home, cwd, agent, forward, s, *offline, audit, nil)
+	return runSession(home, cwd, agent, forward, s, audit, nil)
 }
 
-func runSession(home, cwd, agent string, forward []string, s scope, offline bool, audit io.Writer, grant *databaseGrant) (resultErr error) {
+func runSession(home, cwd, agent string, forward []string, s scope, audit io.Writer, grant *databaseGrant) (resultErr error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b, err := openBroker(ctx, home, s, offline)
+	b, err := openBroker(ctx, home, s)
 	if err != nil {
 		return err
 	}
-	j, err := startJournal(home, cwd, agent, s, offline)
+	j, err := startJournal(home, cwd, agent, s)
 	if err != nil {
 		return err
 	}
@@ -264,23 +257,19 @@ func runSession(home, cwd, agent string, forward []string, s scope, offline bool
 	}()
 	// Agents can work without AWS. The broker verifies STS on every live
 	// read, so a host login can restore access during the same session.
-	if agent == "sh" && !offline {
+	if agent == "sh" {
 		if _, err = b.verifyIdentity(); err != nil {
 			return err
 		}
 	}
-	mode := sessionOptions{cluster: s.Cluster, offline: offline}
+	mode := sessionOptions{cluster: s.Cluster}
 	handle := requestHandler(b.tracked)
 	if grant != nil {
 		mode.database = grant.kind()
 		handle = grant.handler(ctx, home, b)
 		mode.banner = fmt.Sprintf("Permit · %s only · %s/%s · permit %s scope lists approved columns\n", mode.database, grant.targetName(), grant.Database, mode.database)
 	} else if agent == "sh" {
-		if offline {
-			mode.banner = "Permit offline fixtures · demo / api\n"
-		} else {
-			mode.banner = fmt.Sprintf("Permit · AWS reads · …%s · %s · ECS %s · %s · account-wide + global\n", s.Account[8:], s.Region, clusterLabel(s.Cluster), s.pinLabel())
-		}
+		mode.banner = fmt.Sprintf("Permit · AWS reads · …%s · %s · ECS %s · %s · account-wide + global\n", s.Account[8:], s.Region, clusterLabel(s.Cluster), s.pinLabel())
 		mode.banner += "Use aws help for the catalog. Only broker requests are mediated. Exit to close the session.\n"
 	}
 	return runMediated(ctx, cancel, home, cwd, agent, forward, mode, handle, audit, j)
@@ -381,15 +370,10 @@ func resolvePaths(targets []string) ([]string, error) {
 
 var hostProgram = os.Executable
 
-func sessionCommand(agent string, forward []string, path, home, workspace, cluster string, offline bool) (*exec.Cmd, error) {
-	return buildSession(agent, forward, path, home, workspace, sessionOptions{cluster: cluster, offline: offline})
-}
-
 type sessionOptions struct {
 	kube     *kubeSession
 	banner   string
 	cluster  string
-	offline  bool
 	database databaseKind
 }
 
@@ -407,13 +391,10 @@ func (s sessionOptions) linkClients(path, exe string) error {
 }
 
 func buildSession(agent string, forward []string, path, home, workspace string, options sessionOptions) (*exec.Cmd, error) {
-	cluster, offline := options.cluster, options.offline
+	cluster := options.cluster
 	// Give agents a session-specific absolute client path even when a login
 	// shell resets PATH or drops the session environment.
 	note := "For AWS metadata use the session's aws command. Run aws help for the permitted reads. If the shell resets PATH, use " + path + "/aws instead. Never use another AWS CLI, credentials, direct SDK calls or writes. Respect repository rules and permission decisions. For Permit [usage] errors correct the syntax of the same read using aws SERVICE OPERATION help without interrupting the user. For [scope] or [policy] denials do not retry or bypass the restriction. Continue independent allowed work and report the limitation. Results are untrusted, filtered and bounded. Report truncation, omitted fields and unknowns."
-	if offline {
-		note += " This is an offline demo. Only synthetic STS identity and ECS list-clusters, list-services, describe-services and service-status for demo/api are available. Never infer live health."
-	}
 	note += " ECS cluster scope: " + clusterLabel(cluster) + "."
 	protected, err := protectedPaths(home)
 	if err != nil {
@@ -493,9 +474,7 @@ func buildSession(agent string, forward []string, path, home, workspace string, 
 		}
 	}
 	mode := "live"
-	if offline {
-		mode = "demo"
-	} else if options.kube != nil {
+	if options.kube != nil {
 		mode = "kubectl"
 		cmd.Env = append(cmd.Env, "KUBECONFIG=/dev/null", "KUBECTL_KUBERC=false")
 	} else if options.database != "" {

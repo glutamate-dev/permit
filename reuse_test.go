@@ -66,7 +66,7 @@ func TestReuseConfirmation(t *testing.T) {
 	pinned := s
 	pinned.RoleID = pin.id
 	saveFixture(t, home, pinned)
-	c := newConsole(home, cwd, scope{}, false, true)
+	c := newConsole(home, cwd, scope{}, true)
 	c.startAfter = "codex"
 	press(c, "j\r")
 	screen := render(t, c, 52, 16)
@@ -92,7 +92,7 @@ func TestReuseConfirmation(t *testing.T) {
 	if _, err := settings(home, cwd, nil); !errors.Is(err, errNoSettings) || !c.quit || c.scope.Profile != "" {
 		t.Fatal(err, c)
 	}
-	c = newConsole(home, cwd, scope{}, false, true)
+	c = newConsole(home, cwd, scope{}, true)
 	press(c, "y")
 	c.finish(completion{role: pin})
 	press(c, "y")
@@ -102,7 +102,7 @@ func TestReuseConfirmation(t *testing.T) {
 	if got, err := settings(home, old, nil); err != nil || got != s {
 		t.Fatal(got, err)
 	}
-	if edit := newConsole(home, cwd, pinned, false, true); edit.page != setupPage || len(edit.saved) != 0 {
+	if edit := newConsole(home, cwd, pinned, true); edit.page != setupPage || len(edit.saved) != 0 {
 		t.Fatal(edit)
 	}
 }
@@ -112,12 +112,12 @@ func TestReuseNewAndConcurrentSetup(t *testing.T) {
 	s := testScope
 	s.RoleID = "AROA12345678901234567"
 	saveFixture(t, home, s)
-	c := newConsole(home, cwd, scope{}, false, false)
-	press(c, "sn")
+	c := newConsole(home, cwd, scope{}, false)
+	press(c, "n")
 	if c.page != setupPage || c.draft[0] != "" || c.work != nil {
 		t.Fatal(c)
 	}
-	press(c, "\x1bsy")
+	press(c, "\x1by")
 	if c.page != reuse || c.work == nil {
 		t.Fatal(c)
 	}
@@ -132,7 +132,7 @@ func TestReuseNewAndConcurrentSetup(t *testing.T) {
 
 func TestReviewDirectory(t *testing.T) {
 	for _, path := range []string{"/work/api", "/work/" + strings.Repeat("x", 75) + "/api"} {
-		c := newConsole(t.TempDir(), path, scope{}, false, false)
+		c := newConsole(t.TempDir(), path, scope{}, false)
 		c.saved = []scope{testScope}
 		for _, page := range []string{reuse, review, confirm} {
 			c.page = page

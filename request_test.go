@@ -17,9 +17,9 @@ const arnPrefix = "arn:aws:ecs:eu-central-1:000000000000:"
 func TestECSDiscoveryRoundTrip(t *testing.T) {
 	// Use the actual IDs returned by the proxy, not hardcoded short names.
 	for _, pin := range []string{"demo", "*"} {
-		s := demoScope
+		s := testScope
 		s.Cluster = pin
-		b := broker{s, demoRead}
+		b := broker{s, fixtureRead}
 		path := t.TempDir()
 		dir, err := os.OpenRoot(path)
 		if err != nil {
@@ -61,7 +61,7 @@ func TestECSDiscoveryRoundTrip(t *testing.T) {
 }
 
 func TestScopedECSInput(t *testing.T) {
-	s := demoScope
+	s := testScope
 	s.Cluster = "*"
 	for _, tc := range []struct{ line, want string }{
 		{"ecs list-services", "ecs list-services --cluster default"},
@@ -107,7 +107,7 @@ func TestScopedECSInput(t *testing.T) {
 
 func TestOptionalClusterAndLegacySetup(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
-	c := newConsole(home, cwd, scope{}, false, true)
+	c := newConsole(home, cwd, scope{}, true)
 	press(c, "audit\r123456789012\reu-central-1\r\r")
 	if c.page != review || c.proposed().Cluster != "*" || !strings.Contains(render(t, c, 80, 24), "ECS all clusters") {
 		t.Fatal(c.draft, c.page)
@@ -119,7 +119,7 @@ func TestOptionalClusterAndLegacySetup(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored, err := settings(home, cwd, nil)
-		c = newConsole(home, cwd, stored, false, true)
+		c = newConsole(home, cwd, stored, true)
 		if err != nil || c.proposed() != s || localCluster(clusterInput(value)) != value {
 			t.Fatal(value, c.proposed(), err)
 		}

@@ -22,30 +22,28 @@ import (
 const consoleUsage = `Permit  ·  Scoped reads for coding agents
 
   permit                       Open the console in a terminal
-  permit console [--demo]      Browse reads, launch agents and review activity
+  permit console               Browse reads, launch agents and review activity
   permit setup                 Reuse a saved AWS scope or configure a new one
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
   permit kubectl help          Inspect workloads and opt into bounded pod logs
   permit mysql help            Delegate SELECTs on RDS or Aurora MySQL
   permit redshift help         Delegate bounded analytics on a provisioned cluster
-  permit doctor [--demo]       Check tools, scope, identity and denial rules
-  permit status [--since 24h] [--demo] [--events] [--json]
+  permit doctor                Check tools, scope, identity and denial rules
+  permit status [--since 24h] [--events] [--json]
                                Summarize recent local broker sessions
-  permit inspect [--demo] SERVICE OPERATION [OPTIONS]
+  permit inspect SERVICE OPERATION [OPTIONS]
                                Run one filtered read and print JSON
   permit policy --region NAME  Print an IAM policy template for review
   permit codex|claude|sh       Set up if needed and launch in a terminal
-  permit local [--demo] codex|claude|sh [task]
-  permit shell-init --local [--demo]
+  permit local codex|claude|sh [task]
+  permit shell-init --local
                                Print Bash/Zsh functions for native sessions
 
-Try  permit console --demo  or  permit inspect --demo ecs list-clusters
 Native reads require macOS and a trusted kubectl context or AWS CLI v2 profile.
 Only requests sent to Permit are mediated. Use independent read-only permissions.
 `
 
-var demoScope = scope{Profile: "demo", Account: "000000000000", Region: "eu-central-1", Cluster: "demo"}
-var errNoSettings = errors.New("no AWS scope for this directory. Run permit setup or try permit console --demo")
+var errNoSettings = errors.New("no AWS scope for this directory. Run permit setup")
 
 func interactive() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("TERM") != "dumb"
@@ -181,10 +179,7 @@ func profiles(ctx context.Context, home string) ([]string, error) {
 	return slices.Compact(names), nil
 }
 
-func openBroker(ctx context.Context, home string, s scope, offline bool) (broker, error) {
-	if offline {
-		return broker{demoScope, demoRead}, nil
-	}
+func openBroker(ctx context.Context, home string, s scope) (broker, error) {
 	if err := s.validateLocal(); err != nil {
 		return broker{}, err
 	}
@@ -199,11 +194,8 @@ func openBroker(ctx context.Context, home string, s scope, offline bool) (broker
 	return broker{s, s.hostReader(ctx, home, cli)}, nil
 }
 
-func inspect(ctx context.Context, home string, s scope, offline bool, args []string, j *journal) ([]byte, error) {
+func inspect(ctx context.Context, home string, s scope, args []string, j *journal) ([]byte, error) {
 	// Reject invalid input before invoking even the version probe.
-	if offline {
-		s = demoScope
-	}
 	cmd, err := s.command(args)
 	if recordErr := j.decision(args, err); recordErr != nil {
 		return nil, recordErr
@@ -211,14 +203,14 @@ func inspect(ctx context.Context, home string, s scope, offline bool, args []str
 	if err != nil {
 		return nil, err
 	}
-	b, err := openBroker(ctx, home, s, offline)
+	b, err := openBroker(ctx, home, s)
 	if err != nil {
 		return j.outcome(nil, err)
 	}
 	return j.outcome(b.runApproved(cmd))
 }
 
-func doctor(w io.Writer, home string, s scope, offline bool) error {
+func doctor(w io.Writer, home string, s scope) error {
 	for _, name := range []string{"codex", "claude", "/usr/bin/sandbox-exec", "/bin/zsh"} {
 		state := "found"
 		if _, err := exec.LookPath(name); err != nil {
@@ -226,12 +218,7 @@ func doctor(w io.Writer, home string, s scope, offline bool) error {
 		}
 		fmt.Fprintf(w, "  %-23s %s\n", name, state)
 	}
-	mode := "LIVE"
-	if offline {
-		mode = "DEMO"
-		s = demoScope
-	}
-	fmt.Fprintf(w, "  %s  %s · …%s · %s · ECS %s · %s\n", mode, s.Profile, s.Account[8:], s.Region, clusterLabel(s.Cluster), s.pinLabel())
+	fmt.Fprintf(w, "  LIVE  %s · …%s · %s · ECS %s · %s\n", s.Profile, s.Account[8:], s.Region, clusterLabel(s.Cluster), s.pinLabel())
 	attempted := false
 	probe := broker{s, func(...string) ([]byte, error) { attempted = true; return nil, errDenied }}
 	for _, line := range []string{"iam create-user", "secretsmanager get-secret-value", "s3api get-object", "ec2 describe-instances --profile other"} {
@@ -240,7 +227,7 @@ func doctor(w io.Writer, home string, s scope, offline bool) error {
 		}
 	}
 	fmt.Fprintln(w, "  PASS  write, secret, object and profile override denied locally")
-	if _, err := inspect(context.Background(), home, s, offline, []string{"sts", "get-caller-identity"}, nil); err != nil {
+	if _, err := inspect(context.Background(), home, s, []string{"sts", "get-caller-identity"}, nil); err != nil {
 		return err
 	}
 	fmt.Fprintln(w, "  PASS  account matched · IAM permissions and agent isolation unverified")
@@ -264,45 +251,33 @@ func workspaceCommand(args []string, w io.Writer) error {
 		}
 		return printScan(w, hints, len(args) == 2)
 	}
-	offline := len(args) > 0 && args[0] == "--demo"
-	if offline {
-		args = args[1:]
-	}
-	if command == "inspect" && len(args) < 2 || command != "inspect" && len(args) != 0 || command == "setup" && offline {
+	if command == "inspect" && (len(args) < 2 || operationIndex(args) < 0) || command != "inspect" && len(args) != 0 {
 		return errors.New(consoleUsage)
 	}
 	ui := command == "console" || command == "setup"
 	if ui && !interactive() {
-		return errors.New("interactive terminal required. Try permit inspect --demo ecs list-clusters or permit local --help")
+		return errors.New("interactive terminal required. Run permit help for other commands")
 	}
-	var home, cwd string
-	s := demoScope
-	if !offline {
-		var err error
-		home, cwd, err = localPaths()
-		if err != nil {
-			return err
-		}
-		if command == "setup" {
-			s, err = settings(home, cwd, nil)
-		} else {
-			s, err = launchScope(home, cwd)
-		}
-		if err != nil && !(ui && errors.Is(err, errNoSettings)) {
-			return err
-		}
+	home, cwd, err := localPaths()
+	if err != nil {
+		return err
+	}
+	var s scope
+	if command == "setup" {
+		s, err = settings(home, cwd, nil)
+	} else {
+		s, err = launchScope(home, cwd)
+	}
+	if err != nil && !(ui && errors.Is(err, errNoSettings)) {
+		return err
 	}
 	switch command {
 	case "inspect":
-		var j *journal
-		if !offline {
-			var err error
-			j, err = startJournal(home, cwd, "inspect", s, false)
-			if err != nil {
-				return err
-			}
+		j, err := startJournal(home, cwd, "inspect", s)
+		if err != nil {
+			return err
 		}
-		data, err := inspect(context.Background(), home, s, offline, args, j)
+		data, err := inspect(context.Background(), home, s, args, j)
 		if closeErr := j.close(err != nil); closeErr != nil {
 			return closeErr
 		}
@@ -316,17 +291,15 @@ func workspaceCommand(args []string, w io.Writer) error {
 		_, err = fmt.Fprintln(w, buf.String())
 		return err
 	case "doctor":
-		return doctor(w, home, s, offline)
+		return doctor(w, home, s)
 	default:
-		return newConsole(home, cwd, s, offline, command == "setup").run()
+		return newConsole(home, cwd, s, command == "setup").run()
 	}
 }
 
 // Print a reviewable starting point. This does not inspect or modify IAM.
 func writePolicy(w io.Writer, region string) error {
-	s := demoScope
-	s.Region = region
-	if s.validateLocal() != nil {
+	if len(region) > 64 || !regionName.MatchString(region) {
 		return errors.New("expected an AWS region")
 	}
 	var regional, global []string

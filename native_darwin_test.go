@@ -104,14 +104,14 @@ func TestNativeSandbox(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	done := make(chan struct{})
 	var log strings.Builder
-	j, err := startJournal(home, workspace, "sh", demoScope, true)
+	j, err := startJournal(home, workspace, "sh", testScope)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	go func() {
 		defer close(done)
-		requestHandler(broker{demoScope, demoRead}.tracked).serve(ctx, root, &log, j)
+		requestHandler(broker{testScope, fixtureRead}.tracked).serve(ctx, root, &log, j)
 	}()
 	defer func() {
 		cancel()
@@ -119,14 +119,14 @@ func TestNativeSandbox(t *testing.T) {
 		if err := j.close(false); err != nil {
 			t.Error(err)
 		}
-		r := readSessions(t, home, true)
+		r := readSessions(t, home)
 		if len(r.Sessions) != 1 || r.Sessions[0].Blocked != 6 || r.Sessions[0].Invalid != 3 || r.Sessions[0].Reads != 18 {
 			t.Error(r)
 		}
 	}()
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		t.Run(agent, func(t *testing.T) {
-			base, err := sessionCommand(agent, nil, path, home, workspace, "demo", true)
+			base, err := buildSession(agent, nil, path, home, workspace, sessionOptions{cluster: testScope.Cluster})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +227,7 @@ func TestNativeDevelopmentWorkflow(t *testing.T) {
 	}
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		t.Run(agent, func(t *testing.T) {
-			base, err := sessionCommand(agent, nil, physicalDir(t), home, workspace, "demo", true)
+			base, err := buildSession(agent, nil, physicalDir(t), home, workspace, sessionOptions{cluster: testScope.Cluster})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -355,7 +355,7 @@ func testNativeDatabase(t *testing.T, g databaseGrant, secret, relation string) 
 		t.Fatal(err)
 	}
 	defer root.Close()
-	j := testJournal(t, home, false)
+	j := testJournal(t, home)
 	if err = saveGrant(home, g); err != nil {
 		t.Fatal(err)
 	}

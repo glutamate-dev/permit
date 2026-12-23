@@ -112,17 +112,9 @@ var summaryOperation = operation{iam: "ECS · Permit summary", options: "cluster
 
 // Shared by the terminal and CLI help. The broker still
 // validates every request independently of what the client advertises.
-func availableReads(cluster string, offline bool) map[string]operation {
+func availableReads(cluster string) map[string]operation {
 	reads := make(map[string]operation, len(operations)+1)
 	for key, op := range operations {
-		if offline {
-			switch key {
-			case "sts get-caller-identity", "ecs list-clusters", "ecs list-services", "ecs describe-services":
-				op.options = strings.TrimSuffix(op.options, "max-items?")
-			default:
-				continue
-			}
-		}
 		opts := strings.Fields(op.options)
 		if cluster == "" && (slices.Contains(opts, "cluster") || slices.Contains(opts, "clusters")) {
 			continue

@@ -17,7 +17,7 @@ func TestServiceBatches(t *testing.T) {
 	b := broker{testScope, func(args ...string) ([]byte, error) {
 		if args[0] == "sts" {
 			checks++
-			return demoRead(args...)
+			return fixtureRead(args...)
 		}
 		if args[1] == "list-services" {
 			var arns []string
@@ -62,7 +62,7 @@ func TestServiceOmissions(t *testing.T) {
 		case "describe-services":
 			return []byte(`{"services":[{"serviceName":"api","status":"hidden text","runningCount":0,"desiredCount":1,"pendingCount":0}]}`), nil
 		}
-		return demoRead(args...)
+		return fixtureRead(args...)
 	}}
 	args := strings.Fields("ecs service-status --cluster demo")
 	out, err := b.execute(args)

@@ -61,7 +61,7 @@ func TestAgentEnvironment(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, agent), []byte("fixture"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd, err := sessionCommand(agent, []string{"--", "check counts"}, "/private/tmp/permit-test", home, t.TempDir(), "demo", true)
+		cmd, err := buildSession(agent, []string{"--", "check counts"}, "/private/tmp/permit-test", home, t.TempDir(), sessionOptions{cluster: testScope.Cluster})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +130,7 @@ func TestSessionTransport(t *testing.T) {
 	var log bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := broker{testScope, demoRead}
+	b := broker{testScope, fixtureRead}
 	done := make(chan struct{})
 	go func() { defer close(done); requestHandler(b.tracked).serve(ctx, dir, &log, nil) }()
 	var wg sync.WaitGroup
@@ -200,7 +200,7 @@ func TestBrokerRecoversAfterHostLogin(t *testing.T) {
 			}
 			return nil, expired
 		}
-		return demoRead(args...)
+		return fixtureRead(args...)
 	}}
 	read := []string{"ecs", "list-clusters"}
 	if data, err := b.execute(read); !errors.Is(err, expired) || data != nil {
@@ -222,7 +222,7 @@ func TestRolePinChecksEveryRead(t *testing.T) {
 			return json.Marshal(id)
 		}
 		calls++
-		return demoRead(args...)
+		return fixtureRead(args...)
 	}}
 	check := func(want bool) {
 		t.Helper()
@@ -267,11 +267,11 @@ func TestAgentShimAndScopedHelp(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, name), []byte("fixture"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd, err := sessionCommand(name, nil, dir, home, t.TempDir(), "demo", true)
+		cmd, err := buildSession(name, nil, dir, home, t.TempDir(), sessionOptions{cluster: testScope.Cluster})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(strings.Join(cmd.Env, " "), "hidden") || !slices.Contains(cmd.Env, "PATH="+dir+":"+home) || !slices.Contains(cmd.Env, "PERMIT_SESSION="+dir) || !slices.Contains(cmd.Env, "PERMIT_MODE=demo") {
+		if strings.Contains(strings.Join(cmd.Env, " "), "hidden") || !slices.Contains(cmd.Env, "PATH="+dir+":"+home) || !slices.Contains(cmd.Env, "PERMIT_SESSION="+dir) || !slices.Contains(cmd.Env, "PERMIT_MODE=live") {
 			t.Fatal("incorrect session environment", name)
 		}
 		if name != "sh" && !strings.Contains(strings.Join(cmd.Args, " "), dir+"/aws") {
@@ -279,13 +279,12 @@ func TestAgentShimAndScopedHelp(t *testing.T) {
 		}
 	}
 	t.Setenv("PERMIT_SESSION", dir)
-	t.Setenv("PERMIT_MODE", "demo")
+	t.Setenv("PERMIT_MODE", "live")
 	t.Setenv("PERMIT_ECS_CLUSTER", "demo")
 	var out bytes.Buffer
-	if err := client(dir, []string{"help"}, &out); err != nil || !strings.Contains(out.String(), "ecs service-status") || strings.Contains(out.String(), "ec2") || strings.Contains(out.String(), "--max-items") {
+	if err := client(dir, []string{"help"}, &out); err != nil || !strings.Contains(out.String(), "ecs service-status") || !strings.Contains(out.String(), "ec2") || !strings.Contains(out.String(), "--max-items") {
 		t.Fatal(out.String(), err)
 	}
-	t.Setenv("PERMIT_MODE", "live")
 	t.Setenv("PERMIT_ECS_CLUSTER", "")
 	out.Reset()
 	if err := client(dir, []string{"ecs", "help"}, &out); err != nil || strings.Contains(out.String(), "--cluster") || !strings.Contains(out.String(), "list-clusters") {

@@ -19,8 +19,9 @@ class Permit < Formula
 
   test do
     assert_match "permit kubectl save", shell_output("#{bin}/permit kubectl help")
-    output = shell_output("#{bin}/permit inspect --demo ecs list-clusters")
-    assert_equal ["arn:aws:ecs:eu-central-1:000000000000:cluster/demo"], JSON.parse(output).fetch("clusterArns")
-    system bin/"permit", "doctor", "--demo"
+    output = shell_output("#{bin}/permit policy --region eu-central-1")
+    regional = JSON.parse(output).fetch("Statement").first
+    assert_includes regional.fetch("Action"), "ecs:ListClusters"
+    assert_equal "eu-central-1", regional.dig("Condition", "StringEquals", "aws:RequestedRegion")
   end
 end

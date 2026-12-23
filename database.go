@@ -123,7 +123,7 @@ func (k databaseKind) host(home, cwd string, args []string, out io.Writer) error
 		if err != nil {
 			return err
 		}
-		b, err := openBroker(context.Background(), home, g.AWS, false)
+		b, err := openBroker(context.Background(), home, g.AWS)
 		if err != nil {
 			return err
 		}
@@ -180,7 +180,7 @@ func (k databaseKind) host(home, cwd string, args []string, out io.Writer) error
 		if err != nil {
 			return err
 		}
-		return runSession(home, cwd, args[2], forward, g.AWS, false, io.Discard, &g)
+		return runSession(home, cwd, args[2], forward, g.AWS, io.Discard, &g)
 	}
 	return usageError(k.usage())
 }

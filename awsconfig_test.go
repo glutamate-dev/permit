@@ -129,7 +129,7 @@ sso_account_id = 123456789012
 region = us-east-1
 `)
 	cwd := t.TempDir()
-	c := newConsole(home, cwd, scope{}, false, true)
+	c := newConsole(home, cwd, scope{}, true)
 	if c.page != chooseProfile || c.work != nil {
 		t.Fatal(c.page)
 	}
@@ -159,13 +159,12 @@ func TestSetupSingleAndSaved(t *testing.T) {
 region = eu-central-1
 role_arn = arn:aws:iam::123456789012:role/Audit
 `)
-	c := newConsole(home, t.TempDir(), scope{}, false, false)
-	press(c, "s")
+	c := newConsole(home, t.TempDir(), scope{}, false)
 	if c.page != setupPage || c.work != nil || c.field != 3 || c.draft[1] != "123456789012" {
 		t.Fatal(c.draft)
 	}
 	existing := scope{Profile: "audit", Account: "111122223333", Region: "us-west-2", Cluster: "*"}
-	c = newConsole(home, t.TempDir(), existing, false, true)
+	c = newConsole(home, t.TempDir(), existing, true)
 	if c.proposed() != existing {
 		t.Fatal("replaced saved values")
 	}

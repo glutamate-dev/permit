@@ -167,7 +167,7 @@ func TestKubeJournalAndRevocation(t *testing.T) {
 	if err != nil || bytes.Contains(data, []byte("private")) || bytes.Contains(data, []byte("api-1")) {
 		t.Fatal("journal leak", err)
 	}
-	report := readSessions(t, home, false)
+	report := readSessions(t, home)
 	if len(report.Sessions) != 1 || report.Sessions[0].Reads != 1 || report.Sessions[0].Blocked != 6 || report.Sessions[0].Provider != "kubectl" || !strings.Contains(report.text(), "Kubernetes") {
 		t.Fatal(report)
 	}

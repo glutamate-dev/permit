@@ -99,7 +99,7 @@ func TestCanonicalReads(t *testing.T) {
 
 func TestBrokerAccountAndProjection(t *testing.T) {
 	calls := 0
-	b := broker{testScope, func(args ...string) ([]byte, error) { calls++; return demoRead(args...) }}
+	b := broker{testScope, func(args ...string) ([]byte, error) { calls++; return fixtureRead(args...) }}
 	b.Account = "111111111111"
 	if _, err := b.execute([]string{"ecs", "list-clusters"}); err == nil || calls != 1 {
 		t.Fatal("did not stop after STS")
@@ -161,7 +161,7 @@ func TestAllClustersOptIn(t *testing.T) {
 			t.Fatal(line, err)
 		}
 	}
-	b := broker{s, demoRead}
+	b := broker{s, fixtureRead}
 	if _, err := b.execute(strings.Fields("ecs service-status --cluster demo")); err != nil || b.Cluster != "*" {
 		t.Fatal(err)
 	}

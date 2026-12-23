@@ -20,12 +20,11 @@ import (
 
 const image = "permit-local:dev"
 const target = "AmazonEC2ContainerServiceV20141113.DescribeServices"
-const demo = `{"services":[{"clusterArn":"cluster/demo","serviceName":"api","status":"ACTIVE","desiredCount":4,"runningCount":1,"pendingCount":3,"deployments":[{"status":"PRIMARY","runningCount":0,"rolloutState":"FAILED"}]}]}`
-const usage = consoleUsage + "\n" + localUsage + "\n" + observeUsage + `
-permit run [--online] [--snapshot FILE] claude|codex|sh [args...]
+const containerUsage = `permit run [--online] --snapshot FILE claude|codex|sh [args...]
 permit run [--online] --profile NAME --account ID --region REGION [--cluster NAME [--service NAME]] claude|codex|sh [args...]
-permit shell-init [--online] [same AWS flags]
-Default is offline with a demo snapshot. --online allows unrestricted container networking.`
+permit shell-init [--online] --profile NAME --account ID --region REGION [--cluster NAME [--service NAME]]
+Container networking is disabled by default. --online allows unrestricted networking.`
+const usage = consoleUsage + "\n" + localUsage + "\n" + observeUsage + "\n" + containerUsage
 
 type deployment struct {
 	Status  string `json:"status"`
@@ -166,17 +165,20 @@ func run(args []string) error {
 		return observe(args[1:], os.Stdout)
 	}
 	if args[0] == "shell-init" && len(args) >= 2 && args[1] == "--local" {
-		if len(args) > 3 || len(args) == 3 && args[2] != "--demo" {
-			return errors.New("usage: permit shell-init --local [--demo]")
+		if len(args) != 2 {
+			return errors.New("usage: permit shell-init --local")
 		}
 		exe, err := os.Executable()
 		if err != nil {
 			return err
 		}
-		return localShellInit(os.Stdout, exe, len(args) == 3)
+		return localShellInit(os.Stdout, exe)
 	}
 	if args[0] == "_inside" {
 		return inside(args[1:])
+	}
+	if args[0] != "run" && args[0] != "shell-init" {
+		return errors.New(usage)
 	}
 	f := flag.NewFlagSet("permit", flag.ContinueOnError)
 	online := f.Bool("online", false, "allow unrestricted networking")
@@ -190,16 +192,21 @@ func run(args []string) error {
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
-	enabled := live != (scope{})
-	if enabled {
-		if *file != "" {
-			return errors.New("cannot combine a snapshot with live AWS")
-		}
+	if *file != "" && live != (scope{}) {
+		return errors.New("cannot combine a snapshot with live AWS")
+	}
+	if *file == "" && live == (scope{}) {
+		return errors.New(containerUsage)
+	}
+	if *file == "" {
 		if err := live.validate(); err != nil {
 			return err
 		}
 	}
-	if args[0] == "shell-init" && *file == "" && f.NArg() == 0 {
+	if args[0] == "shell-init" {
+		if *file != "" || f.NArg() != 0 {
+			return errors.New(containerUsage)
+		}
 		path, err := os.Executable()
 		if err != nil {
 			return err
@@ -208,22 +215,17 @@ func run(args []string) error {
 		if *online {
 			opt = " --online"
 		}
-		if enabled {
-			opt += " --profile " + live.Profile + " --account " + live.Account + " --region " + live.Region
-			if live.Cluster != "" {
-				opt += " --cluster " + live.Cluster
-			}
-			if live.Service != "" {
-				opt += " --service " + live.Service
-			}
+		opt += " --profile " + live.Profile + " --account " + live.Account + " --region " + live.Region
+		if live.Cluster != "" {
+			opt += " --cluster " + live.Cluster
+		}
+		if live.Service != "" {
+			opt += " --service " + live.Service
 		}
 		for _, name := range []string{"claude", "codex"} {
 			fmt.Printf("%s() { command '%s' run%s %s \"$@\"; }\n", name, strings.ReplaceAll(path, "'", "'\\''"), opt, name)
 		}
 		return nil
-	}
-	if args[0] != "run" {
-		return errors.New(usage)
 	}
 	terminal := exec.Command("stty", "-g")
 	terminal.Stdin = os.Stdin
@@ -238,16 +240,12 @@ func run(args []string) error {
 	if *online {
 		fmt.Fprintln(os.Stderr, "Permit: unrestricted network enabled. Use only approved data.")
 	}
-	if enabled {
+	if *file == "" {
 		return live.launch(path, a, f.Args())
 	}
-	data := []byte(demo)
-	if *file != "" {
-		var err error
-		data, err = os.ReadFile(*file)
-		if err != nil {
-			return err
-		}
+	data, err := os.ReadFile(*file)
+	if err != nil {
+		return err
 	}
 	s, err := project(data)
 	if err != nil {

@@ -26,7 +26,8 @@ type sessionInfo struct {
 	Project  string `json:"project"`
 	Account  string `json:"accountSuffix,omitempty"`
 	Region   string `json:"region,omitempty"`
-	Demo     bool   `json:"demo"`
+	// Read older journals without counting synthetic activity as live reads.
+	LegacyDemo bool `json:"demo,omitempty"`
 }
 
 type event struct {
@@ -124,8 +125,8 @@ func pruneHistory(dir string, cutoff time.Time, budget int64) error {
 	return nil
 }
 
-func startJournal(home, cwd, agent string, s scope, demo bool) (*journal, error) {
-	return openSessionJournal(home, cwd, sessionInfo{Agent: agent, Account: s.Account[8:], Region: s.Region, Demo: demo})
+func startJournal(home, cwd, agent string, s scope) (*journal, error) {
+	return openSessionJournal(home, cwd, sessionInfo{Agent: agent, Account: s.Account[8:], Region: s.Region})
 }
 
 func openSessionJournal(home, cwd string, info sessionInfo) (*journal, error) {
@@ -154,7 +155,7 @@ func openSessionJournal(home, cwd string, info sessionInfo) (*journal, error) {
 }
 
 func (j *journal) append(e event) error {
-	// Offline fixtures and self-tests can run without a home directory.
+	// Doctor checks and tests can run without a journal.
 	if j == nil {
 		return nil
 	}

@@ -134,21 +134,6 @@ func (s scope) hostReader(ctx context.Context, home, cli string) reader {
 	}
 }
 
-func demoRead(args ...string) ([]byte, error) {
-	const prefix = "arn:aws:ecs:eu-central-1:000000000000:"
-	switch strings.Join(args, " ") {
-	case "sts get-caller-identity":
-		return []byte(`{"Account":"000000000000"}`), nil
-	case "ecs list-clusters":
-		return []byte(`{"clusterArns":["` + prefix + `cluster/demo"]}`), nil
-	case "ecs list-services --cluster demo":
-		return []byte(`{"serviceArns":["` + prefix + `service/demo/api"]}`), nil
-	case "ecs describe-services --cluster demo --services api":
-		return []byte(demo), nil
-	}
-	return nil, errors.New("no offline fixture for this read")
-}
-
 // File transport works with network-disabled agent sandboxes. Requests are
 // published by rename in a private, per-launch directory outside the checkout.
 // The broker never follows a client-provided path or overwrites existing data.
@@ -400,7 +385,7 @@ func actionName(args []string) string {
 
 func clientHelp(dir string, args []string, w io.Writer) error {
 	// These environment hints only affect help. Clean shells get the full catalog.
-	cluster, offline := "*", false
+	cluster := "*"
 	hasScope := dir != "" && os.Getenv("PERMIT_SESSION") == dir
 	if hasScope {
 		if mode := os.Getenv("PERMIT_MODE"); mode == "redshift" || mode == "mysql" || mode == "kubectl" {
@@ -410,9 +395,8 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 		if cluster != "" && cluster != "*" && !simpleID.MatchString(cluster) {
 			return errDenied
 		}
-		offline = os.Getenv("PERMIT_MODE") == "demo"
 	}
-	reads := availableReads(cluster, offline)
+	reads := availableReads(cluster)
 	if len(args) == 3 {
 		key := args[0] + " " + args[1]
 		op, ok := reads[key]
@@ -446,11 +430,7 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 		return errDenied
 	}
 	slices.Sort(lines)
-	if offline {
-		fmt.Fprintln(w, "Permit demo · synthetic data only · demo/api")
-	} else {
-		fmt.Fprintln(w, "Permit metadata reads · one value per option except --services (1–10) · first page by default · --max-items 1..1000 where shown")
-	}
+	fmt.Fprintln(w, "Permit metadata reads · one value per option except --services (1–10) · first page by default · --max-items 1..1000 where shown")
 	fmt.Fprintln(w, "Local formatting · --query EXPRESSION · --output json|text · applied after filtering")
 	fmt.Fprintln(w, strings.Join(lines, "\n"))
 	return nil

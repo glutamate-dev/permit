@@ -97,30 +97,16 @@ func (c *console) draw(screen tcell.Screen) {
 		v.put(0, 0, v.w, v.warn, "Resize to 52 × 16 · Ctrl-C quits")
 		return
 	}
-	mode := "SETUP"
-	if c.offline {
-		mode = "DEMO"
-	} else if c.scope.Profile != "" {
-		mode = "LIVE"
-	}
 	v.put(2, 1, 10, v.active, "  PERMIT  ")
 	v.put(14, 1, v.w-30, v.accent, "AWS  /  "+c.page)
-	badge := v.accent
-	if mode == "LIVE" {
-		badge = v.warn
-	}
-	if mode == "SETUP" {
-		v.put(v.w-7, 1, 5, badge, mode)
+	if c.scope.Profile == "" {
+		v.put(v.w-7, 1, 5, v.accent, "SETUP")
 	} else {
-		v.put(v.w-13, 1, 11, badge, mode+" · READ")
+		v.put(v.w-13, 1, 11, v.warn, "LIVE · READ")
 	}
 	s := c.scope
 	if c.page == savedActivity {
-		label := "All checkouts · broker requests · UTC"
-		if c.offline {
-			label = "Demo sessions only · UTC"
-		}
-		v.line(2, v.normal, label)
+		v.line(2, v.normal, "All checkouts · broker requests · UTC")
 	} else if s.Profile != "" {
 		v.line(2, v.normal, fmt.Sprintf("…%s  %s  ECS %s  ·  %s  ·  %s", s.Account[8:], s.Region, clusterLabel(s.Cluster), s.Profile, s.pinLabel()))
 	} else {
@@ -130,13 +116,6 @@ func (c *console) draw(screen tcell.Screen) {
 	footer := "Esc back"
 	step := v.h - 10
 	switch c.page {
-	case welcome:
-		v.line(5, v.accent, "Inspect AWS with your coding agent")
-		v.line(7, v.normal, "[d]    Try a synthetic ECS deployment")
-		v.line(8, v.normal, "[s]    Set up a read-only AWS profile")
-		v.line(10, v.muted, "Only broker requests are checked.")
-		v.line(11, v.muted, "No AWS calls until you confirm setup.")
-		footer = "d demo    s setup    q quit"
 	case reuse:
 		d := c.saved[c.pos]
 		if len(c.saved) == 1 {
@@ -264,9 +243,7 @@ func (c *console) draw(screen tcell.Screen) {
 			v.line(v.h-5, v.accent, "aws "+syntax(key, c.catalog[key]))
 			if c.mode == "" && c.notice == "" {
 				hint := "Filtered JSON · first page by default"
-				if c.offline {
-					hint = "Synthetic fixtures · demo / api"
-				} else if strings.Contains(c.catalog[key].options, "max-items") {
+				if strings.Contains(c.catalog[key].options, "max-items") {
 					hint += " · --max-items 1–1000"
 				} else if key == summaryKey || key == "ecs list-services" {
 					hint = "Filtered JSON · up to 100 services"

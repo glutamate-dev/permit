@@ -23,33 +23,27 @@ func TestNativeShellFunctions(t *testing.T) {
 		}
 	}
 	for _, shell := range []string{"bash", "zsh"} {
-		for _, demo := range []bool{false, true} {
-			t.Run(shell, func(t *testing.T) {
-				exe, err := exec.LookPath(shell)
-				if err != nil {
-					t.Skip(err)
+		t.Run(shell, func(t *testing.T) {
+			exe, err := exec.LookPath(shell)
+			if err != nil {
+				t.Skip(err)
+			}
+			var init bytes.Buffer
+			if err := localShellInit(&init, path); err != nil {
+				t.Fatal(err)
+			}
+			for _, agent := range []string{"codex", "claude"} {
+				argv := []string{"-f", "-c", init.String() + "\n" + agent + " \"$@\"", "test", "--model", "m", "two words; $HOME", ""}
+				cmd := exec.Command(exe, argv...)
+				cmd.Env = []string{"PATH=" + dir}
+				out, err := cmd.CombinedOutput()
+				var exit *exec.ExitError
+				expected := "<local>\n<" + agent + ">\n<--model>\n<m>\n<two words; $HOME>\n<>\n"
+				if !errors.As(err, &exit) || exit.ExitCode() != 17 || string(out) != expected {
+					t.Fatal(err, string(out), init.String())
 				}
-				var init bytes.Buffer
-				if err := localShellInit(&init, path, demo); err != nil {
-					t.Fatal(err)
-				}
-				for _, agent := range []string{"codex", "claude"} {
-					argv := []string{"-f", "-c", init.String() + "\n" + agent + " \"$@\"", "test", "--model", "m", "two words; $HOME", ""}
-					cmd := exec.Command(exe, argv...)
-					cmd.Env = []string{"PATH=" + dir}
-					out, err := cmd.CombinedOutput()
-					var exit *exec.ExitError
-					expected := "<local>\n"
-					if demo {
-						expected += "<--demo>\n"
-					}
-					expected += "<" + agent + ">\n<--model>\n<m>\n<two words; $HOME>\n<>\n"
-					if !errors.As(err, &exit) || exit.ExitCode() != 17 || string(out) != expected {
-						t.Fatal(err, string(out), init.String())
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }
 
@@ -109,11 +103,11 @@ func TestCheckoutLaunchScope(t *testing.T) {
 	if _, err := launchScope(home, sub); !errors.Is(err, errNoSettings) {
 		t.Fatal(err)
 	}
-	if _, err := settings(home, sub, &demoScope); err != nil {
+	if _, err := settings(home, sub, &testScope); err != nil {
 		t.Fatal(err)
 	}
 	got, err = launchScope(home, sub)
-	if err != nil || got != demoScope {
+	if err != nil || got != testScope {
 		t.Fatal(got, err)
 	}
 }

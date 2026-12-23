@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-func testJournal(t *testing.T, home string, demo bool) *journal {
+func testJournal(t *testing.T, home string) *journal {
 	t.Helper()
-	j, err := startJournal(home, "/private/repo", "codex", testScope, demo)
+	j, err := startJournal(home, "/private/repo", "codex", testScope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,19 +22,48 @@ func testJournal(t *testing.T, home string, demo bool) *journal {
 	return j
 }
 
-func readSessions(t *testing.T, home string, demo bool) activityReport {
+func readSessions(t *testing.T, home string) activityReport {
 	t.Helper()
-	r, err := readActivity(home, time.Now().Add(-time.Hour), demo, false)
+	r, err := readActivity(home, time.Now().Add(-time.Hour), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
+func TestLegacyActivity(t *testing.T) {
+	home := t.TempDir()
+	j := testJournal(t, home)
+	if err := j.close(false); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(j.file.Name())
+	if err != nil || strings.Contains(string(data), `"demo"`) {
+		t.Fatal(err, string(data))
+	}
+	// Older versions wrote a boolean in the start record for every session.
+	for _, value := range []string{"true", "false"} {
+		legacy := strings.Replace(string(data), `"session":{`, `"session":{"demo":`+value+`,`, 1)
+		if err := os.WriteFile(j.file.Name(), []byte(legacy), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if value == "true" {
+			want = 0
+		}
+		if r := readSessions(t, home); len(r.Sessions) != want || r.Unreadable != 0 {
+			t.Fatal(value, r)
+		}
+		if got, err := os.ReadFile(j.file.Name()); err != nil || string(got) != legacy {
+			t.Fatal("reading activity modified a legacy journal", err)
+		}
+	}
+}
+
 func TestSessionHistory(t *testing.T) {
 	home := t.TempDir()
-	j := testJournal(t, home, true)
-	b := broker{testScope, demoRead}
+	j := testJournal(t, home)
+	b := broker{testScope, fixtureRead}
 	for _, line := range []string{
 		"ecs list-clusters", "ecs describe-services --cluster demo --services api",
 		"ecs service-status --cluster demo",
@@ -55,28 +84,28 @@ func TestSessionHistory(t *testing.T) {
 			t.Errorf("logged %s in %s", secret, data)
 		}
 	}
-	r := readSessions(t, home, true)
+	r := readSessions(t, home)
 	if len(r.Sessions) != 1 || r.Unreadable != 0 {
 		t.Fatal(r)
 	}
 	s := r.Sessions[0]
-	if s.State != "closed" || s.Services != 2 || s.Reads != 3 || s.Invalid != 1 || s.Blocked != 3 || s.Failed != 1 || s.Agent != "codex" || !s.Demo {
+	if s.State != "closed" || s.Services != 2 || s.Reads != 3 || s.Invalid != 1 || s.Blocked != 3 || s.Failed != 1 || s.Agent != "codex" {
 		t.Fatal(s)
 	}
-	for _, word := range []string{"blocked (policy)", "ecs update-service", "invalid input", "DEMO", "2 service rows returned"} {
+	for _, word := range []string{"blocked (policy)", "ecs update-service", "invalid input", "eu-central-1", "2 service rows returned"} {
 		if !strings.Contains(r.text(), word) {
 			t.Error(word, r.text())
 		}
 	}
 	js, err := json.Marshal(r)
-	if err != nil || !strings.Contains(string(js), `"agent":"codex"`) {
+	if err != nil || !strings.Contains(string(js), `"agent":"codex"`) || strings.Contains(string(js), `"demo"`) {
 		t.Fatal(err, string(js))
 	}
-	empty, err := readActivity(home, time.Now().Add(time.Hour), false, false)
+	empty, err := readActivity(home, time.Now().Add(time.Hour), false)
 	if err != nil || len(empty.Sessions) != 0 {
 		t.Fatal(empty, err)
 	}
-	c := newConsole(home, "/private/repo", demoScope, true, false)
+	c := newConsole(home, "/private/repo", testScope, false)
 	press(c, "ah")
 	if c.work == nil {
 		t.Fatal("no loader")
@@ -98,7 +127,7 @@ func TestSessionHistory(t *testing.T) {
 
 func TestJournalOrderingAndFailure(t *testing.T) {
 	home := t.TempDir()
-	j := testJournal(t, home, false)
+	j := testJournal(t, home)
 	calls := 0
 	b := broker{testScope, func(args ...string) ([]byte, error) {
 		calls++
@@ -109,7 +138,7 @@ func TestJournalOrderingAndFailure(t *testing.T) {
 		if args[0] == "ecs" {
 			j.file.Close()
 		} // Outcome cannot be persisted.
-		return demoRead(args...)
+		return fixtureRead(args...)
 	}}
 	read := []string{"ecs", "list-clusters"}
 	for range 2 {
@@ -120,14 +149,11 @@ func TestJournalOrderingAndFailure(t *testing.T) {
 	if calls != 2 || !errors.Is(j.close(false), errHistory) {
 		t.Fatal("continued after recording failed", calls)
 	}
-	r := readSessions(t, home, false)
+	r := readSessions(t, home)
 	if len(r.Sessions) != 1 || r.Sessions[0].State != "interrupted" || !strings.Contains(r.text(), "unconfirmed") || r.Sessions[0].Reads != 0 {
 		t.Fatal(r)
 	}
-	if len(readSessions(t, home, true).Sessions) != 0 {
-		t.Fatal("demo mixed with live")
-	}
-	j = testJournal(t, home, false)
+	j = testJournal(t, home)
 	j.file.Close()
 	if _, err := b.tracked(read, j); !errors.Is(err, errHistory) || calls != 2 {
 		t.Fatal(err, calls)
@@ -145,7 +171,7 @@ func TestJournalPrivacyAndMalformedInput(t *testing.T) {
 			t.Fatal(st, err)
 		}
 	}
-	j := testJournal(t, home, false)
+	j := testJournal(t, home)
 	if st, err := j.file.Stat(); err != nil || st.Mode().Perm() != 0600 {
 		t.Fatal(st, err)
 	}
@@ -162,28 +188,28 @@ func TestJournalPrivacyAndMalformedInput(t *testing.T) {
 	if err = os.Symlink(j.file.Name(), filepath.Join(dir, "session-1.jsonl")); err != nil {
 		t.Fatal(err)
 	}
-	r := readSessions(t, home, false)
+	r := readSessions(t, home)
 	if len(r.Sessions) != 1 || r.Unreadable != 1 || r.Sessions[0].State != "incomplete" || r.Sessions[0].Partial != 1 || strings.Contains(r.text(), "SECRET") {
 		t.Fatal(r)
 	}
 	if err = os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := startJournal(home, "/repo", "sh", testScope, false); !errors.Is(err, errHistory) {
+	if _, err := startJournal(home, "/repo", "sh", testScope); !errors.Is(err, errHistory) {
 		t.Fatal(err)
 	}
-	if _, err := readActivity(home, time.Time{}, false, false); !errors.Is(err, errHistory) {
+	if _, err := readActivity(home, time.Time{}, false); !errors.Is(err, errHistory) {
 		t.Fatal(err)
 	}
 }
 
 func TestRetentionAndConcurrentWriters(t *testing.T) {
 	home := t.TempDir()
-	active := testJournal(t, home, false)
+	active := testJournal(t, home)
 	if err := active.decision([]string{"ecs", "list-clusters"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	r := readSessions(t, home, false)
+	r := readSessions(t, home)
 	if len(r.Sessions) != 1 || r.Sessions[0].State != "active" || !strings.Contains(r.text(), "pending") {
 		t.Fatal(r)
 	}
@@ -192,7 +218,7 @@ func TestRetentionAndConcurrentWriters(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			j, err := startJournal(home, "/repo", "sh", testScope, true)
+			j, err := startJournal(home, "/repo", "sh", testScope)
 			if err != nil {
 				t.Error(err)
 				return
@@ -203,21 +229,21 @@ func TestRetentionAndConcurrentWriters(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if r = readSessions(t, home, false); len(r.Sessions) != 7 || r.Unreadable > 0 {
+	if r = readSessions(t, home); len(r.Sessions) != 7 || r.Unreadable > 0 {
 		t.Fatal(r)
 	}
 	dir := filepath.Dir(active.file.Name())
 	if err := pruneHistory(dir, time.Time{}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if len(readSessions(t, home, false).Sessions) != 1 {
+	if len(readSessions(t, home).Sessions) != 1 {
 		t.Fatal("retention removed active session or kept expired sessions")
 	}
 	active.file.Close()
 	if err := pruneHistory(dir, time.Now().Add(time.Hour), 1<<30); err != nil {
 		t.Fatal(err)
 	}
-	if r = readSessions(t, home, false); len(r.Sessions) != 0 {
+	if r = readSessions(t, home); len(r.Sessions) != 0 {
 		t.Fatal(r)
 	}
 }

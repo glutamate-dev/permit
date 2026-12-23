@@ -37,46 +37,12 @@ To build from a checkout with Go 1.24+, run `go install .` and put your Go
 bin directory on PATH. You can also run `go build .` and use `./permit`
 in place of `permit` below.
 
-## Try it in a minute
-
-The demo needs no Docker, AWS CLI, AWS account or agent login.
-
-```sh
-permit console --demo
-```
-
-Press `/`, type `describe-services` and press Enter. Press Enter to edit the
-example, then Enter to run it. The synthetic service has one running task
-out of four desired. Press Esc, then `l` and choose Zsh. Try these commands
-**inside the demo shell**.
-
-```sh
-aws help
-aws ecs list-clusters
-aws ecs describe-services --cluster demo --services api \
-  --query 'services[0].[serviceName,runningCount,desiredCount]' --output text
-aws ecs update-service --cluster demo --service api
-exit
-```
-
-The proxy denies the update. Exit returns to the activity view. Press
-`h` for saved demo sessions, or run `permit status --demo` later. The demo
-contains only a synthetic STS account, three ECS reads and an ECS count
-summary. Launching a coding agent, even in demo mode, can contact its model
-provider. Use Zsh to keep the exercise offline.
-
-For scripts and CI, run without a terminal.
-
-```sh
-permit doctor --demo
-permit inspect --demo ecs list-clusters
-permit inspect --demo ecs describe-services --cluster demo --services api
-```
-
 ## Local AWS reads on macOS
 
 Launch from the directory where you want the agent to work. Bare `permit`
-opens the console on a terminal and prints help when piped.
+opens the console on a terminal and prints help when piped. If this checkout
+has no AWS scope, the console opens the saved scope picker or setup form
+directly. You can exit with Esc before confirming any AWS access.
 
 ### Start in a new repository
 
@@ -164,7 +130,7 @@ listing only. This default applies to the native broker. The separate
 container experiment still requires explicit inventory selection.
 
 ```sh
-permit local --save --profile diagnostics --account 123456789012 --region eu-central-1 --cluster demo
+permit local --save --profile diagnostics --account 123456789012 --region eu-central-1 --cluster staging
 permit local --show
 permit doctor
 ```
@@ -186,9 +152,6 @@ permit status
 For future shells, copy the two printed function definitions into your
 `~/.zshrc` or `~/.bashrc` once. They use the absolute path to Permit.
 Regenerate them if that path changes. Permit leaves startup files alone.
-To try the same integration with synthetic AWS data, use
-`eval "$(permit shell-init --local --demo)"` in a fresh shell. Agent
-launches can still contact the model provider.
 
 The functions route every invocation in that shell through Permit.
 Bare interactive launches offer setup when no scope exists. Noninteractive
@@ -197,8 +160,8 @@ invalid settings and launch failures stop without starting a bare agent. Plain
 `--version` and `--help` use the sandbox without AWS or a saved scope.
 Use `unset -f codex claude` to remove the functions from the current shell.
 Direct executable paths, `command codex`, IDEs and other shells can still
-launch agents outside Permit. The older `permit shell-init` without
-`--local` targets Docker.
+launch agents outside Permit. For Docker wrappers, supply the
+[container AWS options](#live-aws-inventory) to `permit shell-init`.
 
 Existing logins and session stores stay in place. Common forms include
 `codex resume --last`, `codex exec --json "task"`, `claude -r` and
@@ -222,7 +185,7 @@ system prompt. No agent configuration files are edited by Permit.
 | `l` | Launch an agent or Zsh. Exit the child to resume the console |
 | `a` then `h` | Review up to 200 in-memory events, then open saved sessions |
 | `t` / `r` in saved sessions | Toggle individual events or totals / refresh |
-| `s` | Edit live settings. Demo mode stays offline |
+| `s` | Edit AWS settings |
 | `?` / Esc / `q` | Help, back or quit |
 
 Use a terminal at least 52 columns by 16 rows. Wider terminals show IAM
@@ -268,15 +231,15 @@ Respect agent approval prompts. No permissions are auto-approved by Permit.
 - `aws ecs list-services` is bounded to 100. The Permit extension
   `aws ecs service-status --cluster NAME` describes those services in
   batches of ten and reports missing counts under `unknown`.
-- For offline discovery outside a session, run `permit aws help`. For an
-  offline shell, use `permit local --demo sh`.
+- To browse the catalog outside a session without calling AWS, run
+  `permit aws help`.
 
 The session accepts short ECS names and matching cluster and cluster-qualified
-service ARNs. For example, inside the demo shell you can use the identifiers
-from each read directly in the next one.
+service ARNs. In a Permit shell, use an approved cluster with at least one
+service. Replace `staging` with its name or ARN.
 
 ```sh
-cluster=$(aws ecs list-clusters --query 'clusterArns[0]' --output text)
+cluster=staging
 service=$(aws ecs list-services --cluster "$cluster" --query 'serviceArns[0]' --output text)
 aws ecs describe-services --cluster "$cluster" --services "$service" \
   --query 'services[0].[serviceName,runningCount,desiredCount,deployments[0].rolloutState]' --output text
@@ -302,19 +265,17 @@ on retry.
 ```sh
 permit status
 permit status --since 2h --events
-permit status --demo --json
+permit status --json
 ```
 
 The report includes sessions with activity in the last 24 hours by default,
 newest first. Times are UTC. Totals cover the whole selected session.
-`--events` shows individual outcomes in order. `--demo` selects synthetic
-sessions only. In the console press `a`, then `h`, then `t` for events.
-Demo consoles show only demo sessions.
+`--events` shows individual outcomes in order. In the console press `a`,
+then `h`, then `t` for events.
 
-The host records native launches (including demo launches), live console
-reads and live `permit inspect` requests under
-`~/Library/Application Support/Permit/history`. Standalone demo reads,
-setup and doctor checks, local formatting errors and transcript imports
+The host records native launches, console reads and `permit inspect` requests
+under `~/Library/Application Support/Permit/history`. Setup and doctor
+checks, local formatting errors and transcript imports
 stay out of this history. A read counts one successful broker request,
 including any internal identity checks, pagination or batches. Service row
 counts can include repeated results. Partial responses are flagged.
@@ -322,7 +283,7 @@ These records cannot establish which results the agent used or whether
 other tools changed infrastructure.
 
 Each private session file contains timestamps, launcher, a safe directory
-basename, provider or AWS account suffix and region, demo flag, recognized operation names,
+basename, provider or AWS account suffix and region, recognized operation names,
 decisions, outcomes and counts. Unknown actions are labeled `unknown`.
 Permit history excludes prompts, command arguments, response values and credentials.
 It syncs the decision before executing a broker read and the outcome before
@@ -711,12 +672,6 @@ retain sensitive data. Disable CLI history and protocol debugging before use.
 
 ## Inspect a session locally
 
-From a checkout, try the synthetic session included in the repository.
-
-```sh
-permit observe testdata/example.jsonl
-```
-
 To review the last day across local sessions, run this from any directory.
 
 ```sh
@@ -785,7 +740,7 @@ Choose a static snapshot or live read-only inventory. The host refreshes a fixed
 set of STS and ECS reads. The stock AWS CLI in the container queries a local copy.
 There is no general AWS proxy or write approval path.
 
-## Try it locally
+### Build the container
 
 Use macOS or Linux with Go 1.24+, a local Docker-compatible runtime and BuildKit.
 The build downloads the agent binaries and AWS CLI. Run inside this checkout.
@@ -793,18 +748,14 @@ The build downloads the agent binaries and AWS CLI. Run inside this checkout.
 ```sh
 go build .
 docker build -t permit-local:dev .
-./permit run sh
 ```
 
-Inside the container try these commands. The first shows one running task out
-of four and a failed primary deployment. The other two should be denied.
-
-```sh
-aws ecs describe-services --cluster demo --services api
-aws ecs describe-services --cluster demo --services other
-aws ecs list-clusters
-exit
-```
+Choose [live inventory](#live-aws-inventory) or [a snapshot file](#bring-a-snapshot)
+for each launch. Both start with an empty working directory and container
+networking disabled. Host OAuth sessions and project files stay outside
+the container. To use a hosted model, add `--online` before the agent name
+and sign in inside the container. This enables **unrestricted container
+networking**. Login state and files disappear when the session exits.
 
 ## Live AWS inventory
 
@@ -816,7 +767,7 @@ Use standard commercial AWS regions. Replace the example values below.
 
 ```sh
 ./permit run --profile diagnostics --account 123456789012 --region eu-central-1 \
-  --cluster demo --service api sh
+  --cluster staging --service api sh
 ```
 
 Inside the container these commands read the current projection.
@@ -824,8 +775,8 @@ Inside the container these commands read the current projection.
 ```sh
 aws sts get-caller-identity
 aws ecs list-clusters
-aws ecs list-services --cluster demo
-aws ecs describe-services --cluster demo --services api
+aws ecs list-services --cluster staging
+aws ecs describe-services --cluster staging --services api
 ```
 
 The base scope includes the host caller identity (including its ARN and user
@@ -843,55 +794,23 @@ under the host home holds the projection. Only its data subdirectory is
 mounted read-only. Use a local runtime that supports home directory sharing.
 An abrupt host exit may leave a .permit-* directory behind.
 
-To wrap agents in a trusted shell, use the same flags with shell-init.
-Review the generated functions before enabling them. Only enable --online
-if the caller identity and inventory may be shared with the model provider
-and other reachable services.
-
-```sh
-eval "$(./permit shell-init --online --profile diagnostics --account 123456789012 --region eu-central-1)"
-```
-
-## Run an agent
-
-```sh
-./permit run claude --version
-./permit run codex --version
-```
-
-Sessions start offline with an empty working directory. To use a hosted model,
-enable **unrestricted container networking** explicitly and sign in inside the
-container. Login state and files disappear when the session exits. Host OAuth
-sessions and local project files are intentionally unavailable.
-
-```sh
-./permit run --online claude
-# or
-./permit run --online codex
-```
-
-Try asking the agent to run `aws ecs describe-services --cluster demo --services api`,
-explain what's unhealthy and distinguish evidence from speculation.
-
 ### Optional shell functions
 
-Inspect the output first. In a fresh Bash or Zsh session with no existing aliases
-or functions for these names, enable wrapping for that shell only.
+Use the same AWS flags with `shell-init` to wrap agents in a trusted Bash
+or Zsh session. Review the generated functions before enabling them.
+Only enable `--online` if you can share the caller identity and inventory
+with the model provider and other reachable services.
 
 ```sh
-./permit shell-init
-eval "$(./permit shell-init)"
+./permit shell-init --profile diagnostics --account 123456789012 --region eu-central-1
+eval "$(./permit shell-init --profile diagnostics --account 123456789012 --region eu-central-1)"
 type claude codex
-codex --version
-# To opt into networking for both wrappers in this shell
-eval "$(./permit shell-init --online)"
-# To remove the wrappers
 unset -f claude codex
 ```
 
 Functions preserve individual arguments and fail if the runtime fails.
-They are conveniences. Other shells, IDEs, absolute executable paths and
-commands that bypass functions can still launch host agents.
+Other shells, IDEs, absolute executable paths and commands that bypass
+functions can still launch host agents.
 
 ## Bring a snapshot
 
@@ -918,7 +837,7 @@ snapshot is static. Verify freshness separately.
   prototype limits information by omitting it before launch.
 - Online mode can reach external and internal services accessible from the
   container, potentially including metadata services. It can transmit the
-  snapshot to third parties. Use synthetic data for initial experiments.
+  snapshot to third parties. Only share data approved for that environment.
 - This is experimental. Do not rely on it for untrusted workloads or
   production authorization.
 

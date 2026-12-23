@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	welcome       = "Welcome"
 	reuse         = "Reuse scope"
 	browse        = "Reads"
 	setupPage     = "Setup"
@@ -37,7 +36,7 @@ var launchers = []string{"codex", "claude", "sh"}
 type console struct {
 	home, cwd                      string
 	scope                          scope
-	offline, setupOnly             bool
+	setupOnly                      bool
 	page, back, mode, text, notice string
 	draft                          [4]string
 	role                           verifiedRole
@@ -66,18 +65,12 @@ type completion struct {
 	names []string
 }
 
-func newConsole(home, cwd string, s scope, offline, setupOnly bool) *console {
-	c := &console{home: home, cwd: cwd, scope: s, offline: offline, setupOnly: setupOnly, page: browse}
-	if offline {
-		c.scope = demoScope
-	}
-	if c.scope.Profile == "" {
-		c.page = welcome
-	}
-	if setupOnly {
+func newConsole(home, cwd string, s scope, setupOnly bool) *console {
+	c := &console{home: home, cwd: cwd, scope: s, setupOnly: setupOnly, page: browse}
+	if setupOnly || s.Profile == "" {
 		c.startSetup()
 	}
-	c.catalog = availableReads(c.scope.Cluster, c.offline)
+	c.catalog = availableReads(s.Cluster)
 	return c
 }
 
@@ -209,9 +202,6 @@ func (c *console) example(key string) string {
 				value = "default"
 			}
 		}
-		if spec == "services" && c.offline {
-			value = "api"
-		}
 		parts = append(parts, "--"+spec, value)
 		if value == "" {
 			break
@@ -225,8 +215,8 @@ func (c *console) read(line string) {
 	if len(args) > 0 && args[0] == "aws" {
 		args = args[1:]
 	}
-	if !c.offline && c.journal == nil {
-		j, err := startJournal(c.home, c.cwd, "console", c.scope, false)
+	if c.journal == nil {
+		j, err := startJournal(c.home, c.cwd, "console", c.scope)
 		if err != nil {
 			c.notice = err.Error()
 			return
@@ -249,10 +239,10 @@ func (c *console) read(line string) {
 	}
 	c.title = actionName(args)
 	c.mode = ""
-	home, s, demo, j := c.home, c.scope, c.offline, c.journal
+	home, s, j := c.home, c.scope, c.journal
 	c.busy = "Reading " + c.title
 	c.work = func(ctx context.Context) completion {
-		data, err := inspect(ctx, home, s, demo, args, j)
+		data, err := inspect(ctx, home, s, args, j)
 		return completion{data: data, err: err}
 	}
 }
@@ -275,17 +265,10 @@ func (c *console) Write(p []byte) (int, error) {
 }
 
 func (c *console) loadSessions() {
-	home, offline, timeline := c.home, c.offline, c.timeline
+	home, timeline := c.home, c.timeline
 	c.busy = "Loading recent sessions"
 	c.work = func(ctx context.Context) completion {
-		if home == "" {
-			var err error
-			home, _, err = localPaths()
-			if err != nil {
-				return completion{err: err}
-			}
-		}
-		report, err := readActivity(home, time.Now().Add(-24*time.Hour), offline, timeline)
+		report, err := readActivity(home, time.Now().Add(-24*time.Hour), timeline)
 		return completion{data: []byte(report.text()), err: err}
 	}
 }
@@ -461,10 +444,15 @@ func (c *console) key(k *tcell.EventKey, h int) {
 	if c.page == setupPage {
 		switch key {
 		case tcell.KeyEscape:
-			if c.setupOnly {
+			if c.scope.Profile == "" {
+				c.saved = savedScopes(c.home)
+				if len(c.saved) > 0 {
+					c.page, c.pos = reuse, 0
+					return
+				}
+			}
+			if c.setupOnly || c.scope.Profile == "" {
 				c.quit = true
-			} else if c.scope.Profile == "" {
-				c.page = welcome
 			} else {
 				c.page = browse
 			}
@@ -510,7 +498,7 @@ func (c *console) key(k *tcell.EventKey, h int) {
 	}
 	if key == tcell.KeyEscape || r == 'q' {
 		switch c.page {
-		case welcome:
+		case reuse:
 			c.quit = true
 		case browse:
 			if r == 'q' {
@@ -518,12 +506,6 @@ func (c *console) key(k *tcell.EventKey, h int) {
 			} else if c.filter != "" {
 				c.filter = ""
 				c.pos = 0
-			}
-		case reuse:
-			if c.setupOnly {
-				c.quit = true
-			} else {
-				c.page = welcome
 			}
 		case review, confirm, chooseProfile:
 			if len(c.saved) > 0 {
@@ -547,16 +529,6 @@ func (c *console) key(k *tcell.EventKey, h int) {
 	}
 	step := max(1, h-10)
 	switch c.page {
-	case welcome:
-		if r == 's' || key == tcell.KeyEnter {
-			c.startSetup()
-		}
-		if r == 'd' {
-			c.offline = true
-			c.scope = demoScope
-			c.catalog = availableReads(c.scope.Cluster, true)
-			c.page = browse
-		}
 	case chooseProfile:
 		c.pos = navigate(k, c.pos, len(c.choices), step)
 		if key == tcell.KeyEnter {
@@ -618,11 +590,7 @@ func (c *console) key(k *tcell.EventKey, h int) {
 			c.text = "aws "
 			c.cursor = len(c.text)
 		case 's':
-			if c.offline {
-				c.notice = "Demo only · exit and run permit setup to configure live AWS"
-			} else {
-				c.startSetup()
-			}
+			c.startSetup()
 		case 'a':
 			c.page = history
 			c.scroll = 0
@@ -645,7 +613,7 @@ func (c *console) verify(s scope) {
 	home := c.home
 	c.busy = "Verifying account with STS"
 	c.work = func(ctx context.Context) completion {
-		b, err := openBroker(ctx, home, s, false)
+		b, err := openBroker(ctx, home, s)
 		if err != nil {
 			return completion{err: err}
 		}
@@ -672,7 +640,7 @@ func (c *console) saveScope(draft scope) {
 	}
 	c.saved = nil
 	c.scope = s
-	c.catalog = availableReads(s.Cluster, false)
+	c.catalog = availableReads(s.Cluster)
 	c.page = browse
 	c.filter = ""
 	c.pos = 0
@@ -684,12 +652,9 @@ func (c *console) saveScope(draft scope) {
 func (c *console) launchAgent(screen tcell.Screen) error {
 	agent := c.agent
 	c.agent = ""
-	args := []string{"--demo"}
-	if !c.offline {
-		// Launch exactly the displayed scope even if another terminal edits settings.
-		s := c.scope
-		args = []string{"--profile", s.Profile, "--account", s.Account, "--region", s.Region, "--cluster", clusterInput(s.Cluster), "--role-id", s.RoleID}
-	}
+	// Launch exactly the displayed scope even if another terminal edits settings.
+	s := c.scope
+	args := []string{"--profile", s.Profile, "--account", s.Account, "--region", s.Region, "--cluster", clusterInput(s.Cluster), "--role-id", s.RoleID}
 	if err := screen.Suspend(); err != nil {
 		return err
 	}
