@@ -6,6 +6,8 @@ request and returns limited results. Choose a workflow per session.
 
 - [Approved change sets](#approved-change-sets-on-macos) · Review one ordered
   plan for Kubernetes Deployments and ECS services while the agent keeps working.
+- [Git](#git-on-macos) · Let an agent push approved branches of one repository.
+  The host creates and signs the commits.
 - [Kubernetes](#kubernetes-on-macos) · Inspect workloads and opt into bounded
   container logs in one namespace using an existing kubectl context.
 - [MySQL](#mysql-reads-on-macos) and [Redshift](#redshift-analytics-on-macos) ·
@@ -33,8 +35,8 @@ brew install --HEAD glutamate-dev/permit/permit
 
 To pick up new commits, run `brew upgrade --fetch-HEAD glutamate-dev/permit/permit`.
 Homebrew handles Go at build time. Install kubectl for Kubernetes, AWS CLI
-v2 for AWS or database sessions, and the corresponding agent for Codex or
-Claude Code.
+v2 for AWS or database sessions, Git for Git sessions, and the corresponding
+agent for Codex or Claude Code.
 
 To build from a checkout with Go 1.24+, run `go install .` and put your Go
 bin directory on PATH. You can also run `go build .` and use `./permit`
@@ -335,7 +337,8 @@ Each private session file contains timestamps, launcher, a safe directory
 basename, provider or AWS account suffix and region, recognized operation names,
 decisions, outcomes and counts. Unknown actions are labeled `unknown`.
 Change sessions also retain the set ID, plan and state fingerprints,
-ordered target names, operation types and outcomes. Activity events exclude
+ordered target names, operation types and outcomes. Git sessions retain
+approved branch names, pushed commit hashes and counts. Activity events exclude
 prompts, raw arguments, image versions, reviewer feedback, response values
 and credentials. A [private recovery record](#manual-rollback) alongside
 the journal holds the approved plan, including versions.
@@ -607,6 +610,74 @@ for revisions and any required `iam:PassRole` on specific roles. See the
 [AWS service permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).
 The `permit policy` template stays read-only. Permit does not grant IAM or
 Kubernetes permissions.
+
+## Git on macOS
+
+Save a grant for one repository and the branches an agent may push. **The
+grant approves every fast-forward push to those branches without another
+prompt.** Your Git login and signing key stay on the host.
+
+Run both commands from the root of the checkout. Review the printed URL,
+identity and key, because an earlier session could have edited `.git/config`.
+
+```sh
+permit git save site --branch 'agent/*'
+permit git run site claude
+# Or use permit git run site codex or permit git run site sh
+```
+
+Repeat `--branch` for up to eight names or `prefix/*` patterns. Use `--remote`
+for a remote other than `origin`. Saving copies the remote's branches to a
+private mirror, which also checks your login. Use `permit git list`, `show`
+and `revoke` to manage grants. Revoking also deletes the mirror.
+
+### Work in the session
+
+```sh
+git scope
+git switch -c agent/fix-typo
+git commit -am "Fix typo"
+git push -u origin HEAD
+git pull --rebase origin main
+```
+
+- **Local commands** such as `add`, `commit`, `diff` and `rebase` run in the
+  sandbox, including the checkout's hooks. Commit without signing.
+- **`fetch`, `pull` and `push`** go through the host. Fetch updates every
+  branch and no tags. Pull fast-forwards unless you add `--rebase`.
+- **On push** the host recreates each new commit with its files, message,
+  parents and author date, adds your identity and signs it if `commit.gpgSign`
+  was enabled when you saved the grant. **Commit hashes change.** Your local
+  branch moves to the new hashes. Rebase other local branches built on the
+  old ones.
+
+Permit blocks force pushes, deletions, tags, other remotes and branches, and
+new commits by another author. A push can add up to 100 commits and 64 MiB.
+Each push is sent once. If the reply is lost, Permit reads the remote branch
+back. An `unconfirmed` result means you should run `git fetch` and check
+before pushing again.
+
+### Before you delegate pushes
+
+- **Pushed code can start CI jobs with access to repository secrets.** Prefer
+  `agent/*` to `main`, and use branch protection on the server.
+- **Your signature covers code the agent wrote.** It shows that the push came
+  through your host, not that you reviewed it.
+- The host never runs Git in the checkout after saving. It imports commits
+  as bundles with object checks and uses your global Git and SSH settings.
+  Settings such as `core.sshCommand` in the checkout do not apply. Git hooks
+  are disabled on the host, including your own `pre-push` hooks.
+- SSH and GPG cannot prompt in the terminal. Unlock keys in an agent first.
+  Graphical GPG prompts and hosted remotes have not been tested yet.
+- The sandbox blocks `~/.ssh`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, stored
+  Git credentials, the SSH agent and the macOS keychain helper for Git. `gh`
+  is unavailable. Claude keeps network and keychain access, so review the
+  [local trust boundary](#local-trust-boundary) for other credentials.
+- In these sessions Codex can write to `.git`. For every launcher, hooks,
+  config and submodule data in `.git` stay read-only because your own Git
+  commands could run programs named there.
+- Linked worktrees as the launch directory, submodule pushes and Git LFS are
+  unsupported.
 
 ## Kubernetes on macOS
 

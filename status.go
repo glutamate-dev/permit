@@ -68,7 +68,7 @@ func (i sessionInfo) valid() bool {
 	aws := len(i.Account) == 4 && accountID.MatchString("00000000"+i.Account) && len(i.Region) <= 64 && regionName.MatchString(i.Region)
 	local := i.Account == "" && i.Region == ""
 	switch i.Provider {
-	case "kubectl":
+	case "kubectl", "git":
 		return local && slices.Contains(launchers, i.Agent)
 	case "changes":
 		return (local || aws) && slices.Contains(launchers, i.Agent)
@@ -160,18 +160,22 @@ func summarize(f *os.File, timeline bool) (sessionSummary, error) {
 			continue
 		}
 		if pending != "" {
-			if e.Kind != "ok" && e.Kind != "failed" {
+			push := strings.HasPrefix(pending, "git push ")
+			if e.Kind != "ok" && e.Kind != "failed" && (e.Kind != "unconfirmed" || !push) || e.Git != nil && (!push || !e.Git.valid()) {
 				return s, errHistory
 			}
 			if e.Kind == "ok" {
-				if !strings.HasPrefix(pending, "changes ") {
+				if e.Git != nil && e.Git.Commit != "" {
+					s.Writes++
+					pending += fmt.Sprintf(" · %s · %s", e.Git.Commit[:12], quantity(e.Git.Commits, "new commit"))
+				} else if !strings.HasPrefix(pending, "changes ") {
 					s.Reads++
 				}
 				if e.Partial {
 					s.Partial++
 				}
 				s.Services += e.Services
-			} else {
+			} else if e.Kind == "failed" {
 				s.Failed++
 			}
 			s.add(pending, e.Kind, timeline)
@@ -191,6 +195,12 @@ func summarize(f *os.File, timeline bool) (sessionSummary, error) {
 			}
 			if e.Kind == "allow" {
 				pending = e.Action
+				if e.Git != nil {
+					if e.Action != "git push" || !e.Git.valid() {
+						return s, errHistory
+					}
+					pending += " " + e.Git.Branch
+				}
 				continue
 			}
 			if e.Kind == "usage" {
@@ -292,6 +302,8 @@ func (r activityReport) text() string {
 		mode := "…" + s.Account + " " + s.Region
 		if s.Provider == "kubectl" {
 			mode = "Kubernetes"
+		} else if s.Provider == "git" {
+			mode = "Git"
 		} else if s.Provider == "changes" {
 			mode = "Change sets"
 			if s.Account != "" {
@@ -300,7 +312,7 @@ func (r activityReport) text() string {
 		}
 		fmt.Fprintf(&out, "\n%s  %s · %s · %s · %s\n", s.Last.Format("02 Jan 15:04"), labels[s.Agent], s.Project, mode, s.State)
 		fmt.Fprintf(&out, "  %s · %d blocked", quantity(s.Reads, "read"), s.Blocked)
-		if s.Provider == "changes" {
+		if s.Provider == "changes" || s.Provider == "git" {
 			fmt.Fprintf(&out, " · %s accepted", quantity(s.Writes, "write"))
 			if s.Restores > 0 {
 				fmt.Fprintf(&out, " including %s", quantity(s.Restores, "restore"))

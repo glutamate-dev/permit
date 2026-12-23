@@ -56,6 +56,15 @@ response. Next, check operator comprehension and provider behavior on
 disposable infrastructure with explicit authorization. Live writes and
 production IAM remain unverified.
 
+## Brokered Git
+
+[Git sessions](README.md#git-on-macos) push pre-approved branches with commits
+created on the host. Tests use a local bare remote and a throwaway SSH signing
+key, including pushes under the three native sandbox profiles. They cover
+hostile bundles, planted hooks and config, divergence, rejected pushes and lost
+replies. Next, check HTTPS and SSH remotes, GPG prompts and a hosted agent
+conversation. Then consider linked worktrees and optional host review per push.
+
 ## Observer work
 
 Start with the question "What did my agents do while I was away?"

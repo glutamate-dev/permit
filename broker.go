@@ -280,6 +280,11 @@ func sendRequest(dir string, cmd []string, format presentation, w io.Writer) err
 		// the bounded database session (40s) before discarding a reply.
 		timeout = 3 * time.Minute
 	}
+	if cmd[0] == "git" {
+		// Allow for queueing (45s), one bounded host request (4m) and the
+		// final check of an uncertain push (20s).
+		timeout = 6 * time.Minute
+	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		time.Sleep(75 * time.Millisecond)
@@ -411,7 +416,7 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 	cluster := "*"
 	hasScope := dir != "" && os.Getenv("PERMIT_SESSION") == dir
 	if hasScope {
-		if mode := os.Getenv("PERMIT_MODE"); mode == "redshift" || mode == "mysql" || mode == "kubectl" {
+		if mode := os.Getenv("PERMIT_MODE"); mode == "redshift" || mode == "mysql" || mode == "kubectl" || mode == "git" {
 			return policyError("Scoped session. Run permit " + mode + " help")
 		}
 		cluster = os.Getenv("PERMIT_ECS_CLUSTER")

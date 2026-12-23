@@ -27,6 +27,7 @@ const consoleUsage = `Permit  ·  Scoped reads and approved changes for coding a
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
   permit changes help          Propose and review Kubernetes and ECS changes
   permit kubectl help          Inspect workloads and opt into bounded pod logs
+  permit git help              Push approved branches with commits signed on the host
   permit mysql help            Delegate SELECTs on RDS or Aurora MySQL
   permit redshift help         Delegate bounded analytics on a provisioned cluster
   permit doctor                Check tools, scope, identity and denial rules
@@ -42,7 +43,7 @@ const consoleUsage = `Permit  ·  Scoped reads and approved changes for coding a
   permit shell-init --local
                                Print Bash/Zsh functions for native sessions
 
-Native reads require macOS and a trusted kubectl context or AWS CLI v2 profile.
+Native sessions require macOS. Reads need a trusted kubectl context or AWS CLI v2 profile.
 Only requests sent to Permit are mediated. Restrict host permissions independently.
 `
 

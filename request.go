@@ -50,6 +50,7 @@ func knownAction(key string) bool {
 		return true
 	case "kubectl scope", "kubectl get", "kubectl logs", "kubectl describe", "kubectl patch",
 		"kubectl exec", "kubectl apply", "kubectl delete",
+		"git scope", "git fetch", "git push",
 		"mysql query", "mysql scope", "redshift query", "redshift scope",
 		summaryKey, "ecs update-service", "ecs delete-service", "ecs run-task",
 		"ecs stop-task", "ecs register-task-definition", "sts assume-role",

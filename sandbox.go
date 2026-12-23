@@ -117,6 +117,8 @@ func seatbelt(agent, home, workspace string, program, protected []string) ([]str
 	rules = append(rules,
 		"(deny file-write* "+p.match("subpath", tools)+")",
 		"(deny file-read* file-write* "+p.match("subpath", protected)+")",
+		// Agent sockets hand out signatures and logins without a file read.
+		"(deny network-outbound "+p.match("subpath", protected)+")",
 		"(deny file-write-unlink "+pins+")",
 		"(deny file-write-create (require-all (vnode-type SYMLINK) "+pins+"))",
 		// Launched apps and jobs would run without this profile.

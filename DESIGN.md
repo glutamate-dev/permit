@@ -36,8 +36,10 @@ integrity evidence are potential paid features.
    groups of changes as plans. Bind approvals to the session, exact operations
    and relevant state. Return pending decisions without blocking unrelated
    work. Distinguish final refusals from retryable decisions. Provide reasons,
-   constraints and optional developer feedback. Limit writes to explicit
-   change sessions and require separate host approval for every plan.
+   constraints and optional developer feedback. Limit infrastructure writes
+   to explicit change sessions and require separate host approval for every
+   plan. A Git grant is the exception. It approves fast-forward pushes to
+   named branches in advance, because a push is additive and reviewable.
 
 Later goals include estimating provisioning, recurring and usage costs,
 checking recovery and security constraints and adding other service providers.
@@ -104,6 +106,16 @@ confirmed rollout failure can also restore the failed target itself.
 Uncertain replies, conflicting observations and verification timeouts stop
 the set. Manual recovery requires a fresh host review of live targets and
 the original plan retained alongside the session history.
+
+[Git sessions](README.md#git-on-macos) publish one repository through the
+host. The idea follows [gitbroker](https://github.com/paullewis-borman/gitbroker),
+which runs Git in the agent's working copy. Permit avoids that because hooks
+and config there can name programs that would run outside the sandbox. Commits
+cross the boundary as bundles and enter a private mirror with object checks.
+The host recreates them from their tree, parents, author date and message,
+so an agent cannot supply a signature, committer or unknown header. A push
+is attempted once. The host reads the branch back after an unclear result.
+Server-side effects such as CI remain outside Permit's control.
 
 The current Docker experiment still uses projected data. It cannot establish
 which records the agent consumed. The offline observer reads selected JSONL

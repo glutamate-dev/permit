@@ -45,6 +45,19 @@ type event struct {
 	Partial  bool         `json:"partial,omitempty"`
 	Services int          `json:"services,omitempty"`
 	Change   *changeAudit `json:"change,omitempty"`
+	Git      *gitAudit    `json:"git,omitempty"`
+}
+
+// Branches come from the grant's patterns and hashes from the host. Commit
+// messages, authors and file names stay out of history.
+type gitAudit struct {
+	Branch  string `json:"branch"`
+	Commit  string `json:"commit,omitempty"`
+	Commits int    `json:"commits,omitempty"`
+}
+
+func (a gitAudit) valid() bool {
+	return validBranch(a.Branch) && (a.Commit == "" || gitHash.MatchString(a.Commit)) && a.Commits >= 0 && a.Commits <= maxGitCommits
 }
 
 var errHistory = errors.New("Permit stopped · cannot record activity. Check free space and permissions in ~/Library/Application Support/Permit")
@@ -244,6 +257,24 @@ func (j *journal) decision(args []string, err error) error {
 		kind = requestCode(err)
 	}
 	return j.append(event{Kind: kind, Action: actionName(args)})
+}
+
+func (j *journal) pushed(r *gitPushReply, err error) ([]byte, error) {
+	e := event{Kind: "ok"}
+	if errors.Is(err, errGitUnconfirmed) {
+		e.Kind = "unconfirmed"
+	} else if err != nil {
+		e.Kind = "failed"
+	} else if r.Changed {
+		e.Git = &gitAudit{r.Branch, r.New, r.Commits}
+	}
+	if writeErr := j.append(e); writeErr != nil {
+		return nil, writeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(r)
 }
 
 func (j *journal) outcome(data []byte, err error) ([]byte, error) {
