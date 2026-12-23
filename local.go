@@ -55,6 +55,10 @@ func launchScope(home, cwd string) (scope, error) {
 
 // Bind settings to one physical checkout. Never read policy from the worktree.
 func settings(home, cwd string, save *scope) (scope, error) {
+	return checkoutSettings(home, cwd, save, false)
+}
+
+func checkoutSettings(home, cwd string, save *scope, createOnly bool) (scope, error) {
 	var s scope
 	root, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
@@ -96,10 +100,22 @@ func settings(home, cwd string, save *scope) (scope, error) {
 		if closeErr != nil {
 			return s, closeErr
 		}
-		if err = os.Rename(temp.Name(), path); err != nil {
+		// A first-run confirmation must never replace a concurrent setup.
+		if createOnly {
+			err = os.Link(temp.Name(), path)
+		} else {
+			err = os.Rename(temp.Name(), path)
+		}
+		if err != nil {
 			return s, err
 		}
+		return *save, nil
 	}
+	return readScope(path)
+}
+
+func readScope(path string) (scope, error) {
+	var s scope
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, errNoSettings
@@ -200,6 +216,9 @@ func launchLocal(args []string, audit io.Writer) (resultErr error) {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return cmd.Run()
 	}
+	if err = checkWorkspace(home, cwd); err != nil {
+		return err
+	}
 	if *offline {
 		if flags.NFlag() != 1 {
 			return errors.New("do not combine --demo with AWS settings")
@@ -207,14 +226,22 @@ func launchLocal(args []string, audit io.Writer) (resultErr error) {
 		s = demoScope
 	} else if flags.NFlag() == 0 {
 		s, err = launchScope(home, cwd)
+		if errors.Is(err, errNoSettings) && len(forward) == 0 && interactive() {
+			c := newConsole(home, cwd, scope{}, false, true)
+			c.startAfter = agent
+			if err := c.run(); err != nil {
+				return err
+			}
+			if c.scope.Profile == "" {
+				return errors.New("setup cancelled · no session started")
+			}
+			s, err = c.scope, nil
+		}
 		if err != nil {
 			return err
 		}
 	} else if err := s.validateLocal(); err != nil {
 		return errors.New(localUsage)
-	}
-	if err = checkWorkspace(home, cwd); err != nil {
-		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

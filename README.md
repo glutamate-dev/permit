@@ -70,7 +70,25 @@ permit inspect --demo ecs describe-services --cluster demo --services api
 Launch from the directory where you want the agent to work. Bare `permit`
 opens the console on a terminal and prints help when piped.
 
-### Configure one checkout
+### Start in a new repository
+
+From the checkout root, run `permit codex`, `permit claude` or `permit sh`.
+In a terminal, these commands open setup if needed and start the session
+after you save. Use `permit setup` to configure access without launching.
+
+If you already set up another checkout, **reuse its scope with one approval**.
+Use ↑/↓ to review saved scopes. Check the directory, profile, account,
+region, ECS limit and role ID. Press `y` to verify with STS. For a pinned
+role, a match saves a copy for this directory and continues. An account-only
+scope requires a second confirmation of the identity and pins the role if
+available. Press `n` for fresh setup or Esc to cancel from the reuse screen.
+
+Suggestions come from private local settings, including scopes from
+`local --save` and potentially deleted checkouts. Identical scopes appear
+once. Saving a copy keeps checkouts independent. Later edits to one copy
+do not update or revoke the others. No checkout receives access automatically.
+
+### Configure a new scope
 
 1. Review the intended permissions with your AWS administrator. Run
    `permit policy --region eu-central-1` to print a JSON **allow policy
@@ -82,7 +100,7 @@ opens the console on a terminal and prints help when piped.
 2. Install AWS CLI v2 at `/opt/homebrew/bin/aws` or `/usr/local/bin/aws`.
    Sign in to a trusted named profile outside Permit. Independently confirm
    the intended 12-digit account and role.
-3. Run `permit setup`. On first use, Permit scans `~/.aws/config` and
+3. Open setup as described above. Permit scans `~/.aws/config` and
    opens a profile picker if it finds several options. A single profile
    fills the form automatically. Check the suggested account and region,
    enter any missing values and choose an optional ECS cluster. Leave
@@ -123,7 +141,7 @@ tokens or role session names are saved. Setup always edits the current
 directory. Launchers, the console, `doctor`, `inspect` and `local --show`
 use the nearest saved scope up to and including the first directory with a
 `.git` entry. Lookup stops before the home directory or filesystem root.
-Nested repositories and linked worktrees need their own setup. A subdirectory
+Nested repositories and linked worktrees can reuse a scope after approval. A subdirectory
 launch keeps that subdirectory as the workspace. Legacy settings retain
 account-only checks until you repeat setup.
 
@@ -164,9 +182,10 @@ To try the same integration with synthetic AWS data, use
 `eval "$(permit shell-init --local --demo)"` in a fresh shell. Agent
 launches can still contact the model provider.
 
-The functions route every invocation in that shell through Permit. A
-missing scope, invalid option or failed launch stops there. Use
-`permit setup` from the intended checkout to configure it. Plain
+The functions route every invocation in that shell through Permit.
+Bare interactive launches offer setup when no scope exists. Noninteractive
+launches and calls with tasks or options still require prior setup. Cancellation,
+invalid settings and launch failures stop without starting a bare agent. Plain
 `--version` and `--help` use the sandbox without AWS or a saved scope.
 Use `unset -f codex claude` to remove the functions from the current shell.
 Direct executable paths, `command codex`, IDEs and other shells can still

@@ -74,6 +74,20 @@ func (v canvas) menu(y, count, width, pos int, items []string) {
 	}
 }
 
+func displayDirectory(path string, width int) string {
+	// TruncateLeft takes the number of cells to remove, not the target width.
+	if extra := runewidth.StringWidth(path) - width; extra > 0 {
+		return runewidth.TruncateLeft(path, extra+1, "…")
+	}
+	return path
+}
+
+// Never approve a saved scope from clipped identifiers. All identifiers
+// are validated ASCII. The separator between account and region is 3 cells.
+func (s scope) reviewWidth() int {
+	return 4 + max(9+len(s.Profile), 15+len(s.Region), 5+len(clusterLabel(s.Cluster)), 6+len(s.RoleID))
+}
+
 func (c *console) draw(screen tcell.Screen) {
 	v := surface(screen)
 	v.Clear()
@@ -95,7 +109,11 @@ func (c *console) draw(screen tcell.Screen) {
 	if mode == "LIVE" {
 		badge = v.warn
 	}
-	v.put(v.w-13, 1, 11, badge, mode+" · READ")
+	if mode == "SETUP" {
+		v.put(v.w-7, 1, 5, badge, mode)
+	} else {
+		v.put(v.w-13, 1, 11, badge, mode+" · READ")
+	}
 	s := c.scope
 	if c.page == savedActivity {
 		label := "All checkouts · broker requests · UTC"
@@ -119,6 +137,33 @@ func (c *console) draw(screen tcell.Screen) {
 		v.line(10, v.muted, "Only broker requests are checked.")
 		v.line(11, v.muted, "No AWS calls until you confirm setup.")
 		footer = "d demo    s setup    q quit"
+	case reuse:
+		d := c.saved[c.pos]
+		if len(c.saved) == 1 {
+			v.line(4, v.accent, "Use this scope for the directory below?")
+		} else {
+			v.line(4, v.accent, fmt.Sprintf("Saved scope %d of %d · ↑↓ choose", c.pos+1, len(c.saved)))
+		}
+		v.line(5, v.normal, displayDirectory(c.cwd, v.w-4))
+		v.line(6, v.normal, "Profile  "+d.Profile)
+		v.line(7, v.normal, d.Account+" · "+d.Region)
+		v.line(8, v.normal, "ECS  "+clusterLabel(d.Cluster))
+		if d.RoleID != "" {
+			v.line(9, v.normal, "Role  "+d.RoleID)
+			footer = "y verify & save   n new scope   Esc cancel"
+			if c.startAfter != "" {
+				footer = "y verify, save & run " + c.startAfter + "   n new   Esc quit"
+			}
+		} else {
+			v.line(9, v.warn, "Account only · review identity before saving")
+			footer = "y verify with STS   n new scope   Esc cancel"
+		}
+		v.line(10, v.warn, "Includes account-wide and global reads.")
+		v.line(11, v.muted, "STS checks identity. Review IAM separately.")
+		if w := d.reviewWidth(); w > v.w {
+			v.line(12, v.warn, fmt.Sprintf("Resize to %d columns to review and verify", w))
+			footer = "↑↓ choose   n new scope   Esc cancel"
+		}
 	case setupPage:
 		v.line(4, v.accent, "Use a dedicated read-only profile")
 		for i, name := range []string{"Profile", "Account ID", "Region", "ECS cluster"} {
@@ -148,7 +193,7 @@ func (c *console) draw(screen tcell.Screen) {
 	case review:
 		d := c.proposed()
 		v.line(4, v.warn, "Verify this scope with STS?")
-		v.line(5, v.normal, runewidth.TruncateLeft(c.cwd, v.w-4, "…"))
+		v.line(5, v.normal, displayDirectory(c.cwd, v.w-4))
 		v.line(6, v.normal, d.Profile)
 		v.line(7, v.normal, d.Account+" · "+d.Region)
 		v.line(8, v.normal, "ECS "+clusterLabel(d.Cluster))
@@ -169,11 +214,21 @@ func (c *console) draw(screen tcell.Screen) {
 			v.line(7, v.warn, "No assumed role · account check only")
 		}
 		v.line(10, v.warn, "IAM permissions have not been verified.")
-		v.line(11, v.normal, "Replace settings for this directory?")
+		if c.scope.Profile == "" {
+			v.line(11, v.normal, "Save settings for this directory?")
+		} else {
+			v.line(11, v.normal, "Replace settings for this directory?")
+		}
 		if v.h >= 18 {
-			v.line(12, v.muted, runewidth.TruncateLeft(c.cwd, v.w-4, "…"))
+			v.line(12, v.muted, displayDirectory(c.cwd, v.w-4))
 		}
 		footer = "y save scope    Esc edit"
+		if len(c.saved) > 0 {
+			footer = "y save scope    Esc back"
+		}
+		if c.startAfter != "" {
+			footer = "y save & run " + c.startAfter + "    Esc back"
+		}
 	case browse:
 		keys := c.reads()
 		label := fmt.Sprintf("OPERATIONS   %d/%d", min(c.pos+1, len(keys)), len(keys))

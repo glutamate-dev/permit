@@ -275,6 +275,19 @@ esac
 	if err != nil || got.RoleID != "AROA12345678901234567" {
 		t.Fatal(got, err)
 	}
+	// A second checkout can use the same verified role with a single y.
+	first := c
+	other := t.TempDir()
+	c = newConsole(home, other, scope{}, false, true)
+	if c.page != reuse || c.work != nil {
+		t.Fatal(c)
+	}
+	press(c, "y")
+	complete()
+	if copied, err := launchScope(home, other); err != nil || copied != got || !c.quit || c.scope != got {
+		t.Fatal(copied, err)
+	}
+	c = first
 	press(c, "/eks clusters\r\r\r")
 	complete()
 	screen = render(t, c, 80, 24)

@@ -18,6 +18,7 @@ import (
 
 const (
 	welcome       = "Welcome"
+	reuse         = "Reuse scope"
 	browse        = "Reads"
 	setupPage     = "Setup"
 	chooseProfile = "Profiles"
@@ -45,6 +46,8 @@ type console struct {
 	choices, lines, events         []string
 	hints                          map[string]profileHint
 	draftProfile                   string
+	saved                          []scope
+	startAfter                     string
 	catalog                        map[string]operation
 	offset, cursor                 int
 	maxWidth                       int
@@ -79,6 +82,19 @@ func newConsole(home, cwd string, s scope, offline, setupOnly bool) *console {
 }
 
 func (c *console) startSetup() {
+	if c.scope.Profile == "" {
+		c.saved = savedScopes(c.home)
+		if len(c.saved) > 0 {
+			c.page, c.pos = reuse, 0
+			return
+		}
+	}
+	c.setupForm()
+}
+
+func (c *console) setupForm() {
+	c.saved = nil
+	c.pos = 0
 	s := c.scope
 	c.draft = [4]string{s.Profile, s.Account, s.Region, s.Cluster}
 	if s.Profile != "" {
@@ -309,6 +325,19 @@ func (c *console) finish(r completion) {
 		slices.Sort(c.choices)
 		c.choices = slices.Compact(c.choices)
 		c.showProfiles()
+	case reuse:
+		s := c.saved[c.pos]
+		if s.RoleID != "" {
+			if r.role.id != s.RoleID {
+				c.notice = "Role mismatch · nothing saved"
+				return
+			}
+			c.saveScope(s)
+			return
+		}
+		// Account-only settings need explicit review of the current identity.
+		c.draft = [4]string{s.Profile, s.Account, s.Region, clusterInput(s.Cluster)}
+		fallthrough
 	case review:
 		c.role = r.role
 		c.page = confirm
@@ -490,7 +519,17 @@ func (c *console) key(k *tcell.EventKey, h int) {
 				c.filter = ""
 				c.pos = 0
 			}
+		case reuse:
+			if c.setupOnly {
+				c.quit = true
+			} else {
+				c.page = welcome
+			}
 		case review, confirm, chooseProfile:
+			if len(c.saved) > 0 {
+				c.page = reuse
+				return
+			}
 			c.page = setupPage
 			c.pos = 0
 		case helpPage:
@@ -523,42 +562,24 @@ func (c *console) key(k *tcell.EventKey, h int) {
 		if key == tcell.KeyEnter {
 			c.selectProfile(c.choices[c.pos])
 		}
+	case reuse:
+		switch r {
+		case 'n':
+			c.setupForm()
+		case 'y':
+			c.verify(c.saved[c.pos])
+		default:
+			c.pos = navigate(k, c.pos, len(c.saved), step)
+		}
 	case review:
 		if r == 'y' {
-			s, home := c.proposed(), c.home
-			c.busy = "Verifying account with STS"
-			c.work = func(ctx context.Context) completion {
-				b, err := openBroker(ctx, home, s, false)
-				if err != nil {
-					return completion{err: err}
-				}
-				role, err := b.verifyIdentity()
-				return completion{role: role, err: err}
-			}
+			c.verify(c.proposed())
 		}
 	case confirm:
 		if r == 'y' {
-			if err := c.journal.close(false); err != nil {
-				c.notice = err.Error()
-				c.journal = nil
-				return
-			}
-			c.journal = nil
 			draft := c.proposed()
 			draft.RoleID = c.role.id
-			s, err := settings(c.home, c.cwd, &draft)
-			if err != nil {
-				c.notice = err.Error()
-				return
-			}
-			c.scope = s
-			c.catalog = availableReads(s.Cluster, false)
-			c.page = browse
-			c.filter = ""
-			c.pos = 0
-			c.events = nil
-			c.notice = "Account matched · saved for this checkout"
-			c.quit = c.setupOnly
+			c.saveScope(draft)
 		}
 	case result, savedActivity:
 		if c.page == savedActivity && (r == 'r' || r == 't') {
@@ -620,6 +641,46 @@ func (c *console) key(k *tcell.EventKey, h int) {
 	}
 }
 
+func (c *console) verify(s scope) {
+	home := c.home
+	c.busy = "Verifying account with STS"
+	c.work = func(ctx context.Context) completion {
+		b, err := openBroker(ctx, home, s, false)
+		if err != nil {
+			return completion{err: err}
+		}
+		role, err := b.verifyIdentity()
+		return completion{role: role, err: err}
+	}
+}
+
+func (c *console) saveScope(draft scope) {
+	if err := c.journal.close(false); err != nil {
+		c.notice = err.Error()
+		c.journal = nil
+		return
+	}
+	c.journal = nil
+	s, err := checkoutSettings(c.home, c.cwd, &draft, c.scope.Profile == "")
+	if errors.Is(err, os.ErrExist) {
+		c.notice = "Settings changed · reopen to review"
+		return
+	}
+	if err != nil {
+		c.notice = err.Error()
+		return
+	}
+	c.saved = nil
+	c.scope = s
+	c.catalog = availableReads(s.Cluster, false)
+	c.page = browse
+	c.filter = ""
+	c.pos = 0
+	c.events = nil
+	c.notice = "Account matched · saved for this checkout"
+	c.quit = c.setupOnly
+}
+
 func (c *console) launchAgent(screen tcell.Screen) error {
 	agent := c.agent
 	c.agent = ""
@@ -646,7 +707,7 @@ func (c *console) launchAgent(screen tcell.Screen) error {
 	return nil
 }
 
-func runConsole(home, cwd string, s scope, offline, setupOnly bool) (runErr error) {
+func (c *console) run() (runErr error) {
 	screen, err := tcell.NewScreen()
 	if err != nil {
 		return err
@@ -656,10 +717,9 @@ func runConsole(home, cwd string, s scope, offline, setupOnly bool) (runErr erro
 	}
 	screen.EnablePaste()
 	pasting := false
-	c := newConsole(home, cwd, s, offline, setupOnly)
 	defer func() {
 		screen.Fini()
-		if setupOnly && c.notice != "" && c.page == browse {
+		if c.setupOnly && c.startAfter == "" && c.notice != "" && c.page == browse {
 			fmt.Fprintln(os.Stdout, c.notice+" · run permit to open the console")
 			fmt.Fprintln(os.Stdout, "Use your usual codex and claude commands · review permit shell-init --local")
 		}
@@ -723,6 +783,9 @@ func runConsole(home, cwd string, s scope, offline, setupOnly bool) (runErr erro
 				}
 				w, h := screen.Size()
 				if (w < 52 || h < 16) && ev.Key() != tcell.KeyCtrlC && ev.Rune() != 'q' {
+					continue
+				}
+				if c.page == reuse && ev.Rune() == 'y' && w < c.saved[c.pos].reviewWidth() {
 					continue
 				}
 				c.key(ev, h)

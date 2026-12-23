@@ -23,7 +23,7 @@ const consoleUsage = `Permit  ·  AWS metadata for coding agents
 
   permit                       Open the console in a terminal
   permit console [--demo]      Browse reads, launch agents and review activity
-  permit setup                 Discover, verify and save this checkout's AWS scope
+  permit setup                 Reuse a saved AWS scope or configure a new one
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
   permit doctor [--demo]       Check tools, scope, identity and denial rules
   permit status [--since 24h] [--demo] [--events] [--json]
@@ -31,6 +31,7 @@ const consoleUsage = `Permit  ·  AWS metadata for coding agents
   permit inspect [--demo] SERVICE OPERATION [OPTIONS]
                                Run one filtered read and print JSON
   permit policy --region NAME  Print an IAM policy template for review
+  permit codex|claude|sh       Set up if needed and launch in a terminal
   permit local [--demo] codex|claude|sh [task]
   permit shell-init --local [--demo]
                                Print Bash/Zsh functions for native sessions
@@ -314,7 +315,7 @@ func workspaceCommand(args []string, w io.Writer) error {
 	case "doctor":
 		return doctor(w, home, s, offline)
 	default:
-		return runConsole(home, cwd, s, offline, command == "setup")
+		return newConsole(home, cwd, s, offline, command == "setup").run()
 	}
 }
 

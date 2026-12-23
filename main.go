@@ -140,6 +140,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "codex", "claude", "sh":
+		return local(args)
 	case "status":
 		return status(args[1:], os.Stdout)
 	case "setup", "console", "inspect", "doctor":
