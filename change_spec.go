@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -27,10 +28,12 @@ One line per target, with no shell quoting, flags or comments
 
 Use at least one change per line. Counts are 0–100. Use the same image
 repository with a version tag or sha256 digest, or the same task family with
-an explicit revision. A zero count stops all replicas or tasks.
+an explicit revision. Zero stops every replica or task and needs separate
+host confirmation.
 Proposing never approves a write. Report the returned ID to the operator,
-continue other work and check status later. Results include any automatic
-rollback. Never retry a write. Only the operator can start manual recovery.`
+continue other work and check status later. Wait for readiness checks and
+any automatic rollback. Report failures and uncertain results. Never retry
+a write. Only the operator can start manual recovery.`
 
 var (
 	errProposal      = usageError("Invalid change set. Run permit changes help for the line format and limits")
@@ -168,8 +171,9 @@ func (v changePreview) inverse() (changeSpec, bool) {
 // For a manual recovery after a lost response there is no acceptance token.
 // The broker still requires the expected resource and exact changed values.
 type restoration struct {
-	original changePreview
-	accepted string
+	original       changePreview
+	accepted       string
+	requireFailure bool
 }
 
 func changeDigest(v any) string {
@@ -187,4 +191,9 @@ type inspectedChange struct {
 	apply   func() error
 	// Only meaningful after apply reports a confirmed response.
 	accepted func() string
+	observe  func(context.Context) workloadState
+}
+
+func (s inspectedChange) executable() bool {
+	return s.apply != nil && s.observe != nil && s.accepted != nil
 }

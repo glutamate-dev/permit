@@ -31,11 +31,11 @@ func changeGuidance(state string) string {
 	case "pending":
 		return "Waiting for host review. Keep the session open and continue independent work."
 	case "approved":
-		return "Approval received. Check again for individual results."
+		return "Approval received. Permit checks each target and waits for readiness before proceeding."
 	case "rolling_back":
 		return "Restoring previously accepted changes. Wait for the individual outcomes."
 	case "rolled_back":
-		return "The APIs accepted the recovery changes. Verify live state and rollout health. Do not retry the original request."
+		return "Recovery checks passed. Check application health separately. Do not retry the original request."
 	case "denied":
 		return "The provider rejected the write. Stop this request."
 	case "blocked":
@@ -51,7 +51,7 @@ func changeGuidance(state string) string {
 	case "partial", "unconfirmed", "interrupted":
 		return "Check every target's live state. Do not retry. The operator can review recovery with permit changes rollback ID."
 	case "applied":
-		return "The APIs accepted the changes. Check availability and rollout health separately."
+		return "Configuration and workload readiness checks passed. Check application health separately."
 	}
 	return ""
 }
@@ -90,16 +90,23 @@ func changeStatus(w io.Writer, home, id string) error {
 		}
 		var out strings.Builder
 		state := ""
+		verified, restored := false, false
 		for _, a := range s.Actions {
 			if a.Action == id || strings.HasPrefix(a.Action, id+" #") {
 				if a.Action == id {
 					state = a.Result
 				}
+				verified = verified || a.Result == "verifying"
+				restored = restored || a.Result == "checking_restore"
 				fmt.Fprintf(&out, "%s  %-12s%s\n", a.At.UTC().Format(time.RFC3339), a.Result, strings.TrimPrefix(a.Action, id))
 			}
 		}
 		if out.Len() > 0 {
-			_, err = fmt.Fprintf(w, "Change set %s · %s\nSession %s · %s · %s\n%s%s\n", id, state, s.Project, s.Agent, s.State, out.String(), changeGuidance(state))
+			guidance := changeGuidance(state)
+			if state == "applied" && !verified || state == "rolled_back" && !restored {
+				guidance = "This older record confirms API acceptance only. Verify workload readiness and application health separately."
+			}
+			_, err = fmt.Fprintf(w, "Change set %s · %s\nSession %s · %s · %s\n%s%s\n", id, state, s.Project, s.Agent, s.State, out.String(), guidance)
 			return err
 		}
 	}
@@ -122,7 +129,8 @@ func (s changeSpec) action() string {
 
 func (a changeAudit) valid() bool {
 	if !changeID.MatchString(a.ID) || !kubeDigest.MatchString(a.Digest) ||
-		a.Accepted != "" && (a.Step == 0 || a.State != "applied" || !kubeDigest.MatchString(a.Accepted)) ||
+		a.State == "verifying" && a.Accepted == "" ||
+		a.Accepted != "" && (a.Step == 0 || a.State != "applied" && a.State != "verifying" || !kubeDigest.MatchString(a.Accepted)) ||
 		a.Manual != "" && (!kubeDigest.MatchString(a.Manual) || !rollbackState(a.State) && a.State != "partial") {
 		return false
 	}
@@ -132,7 +140,7 @@ func (a changeAudit) valid() bool {
 	platform, name, _ := strings.Cut(a.Target, " ")
 	return a.Step > 0 && a.Step <= maxChangeSteps && (platform == "kube" && kubeName(name) || platform == "ecs" && simpleID.MatchString(name)) &&
 		slices.Contains([]string{"scale", "restart", "deploy", "scale+deploy", "scale+restart"}, a.Action) &&
-		(rollbackState(a.State) || slices.Contains([]string{"waiting", "skipped", "applying", "unconfirmed", "applied", "stale", "denied", "blocked"}, a.State))
+		(rollbackState(a.State) || slices.Contains([]string{"waiting", "skipped", "applying", "unconfirmed", "applied", "stale", "denied", "blocked", "verifying", "rollout_failed", "verify_timeout", "verify_drift", "verify_unknown"}, a.State))
 }
 
 func (a changeAudit) label() string {

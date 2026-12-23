@@ -255,22 +255,41 @@ func TestChangeRecoveryList(t *testing.T) {
 	}
 }
 
-func TestChangeNoRollbackOnVerificationFailure(t *testing.T) {
-	f := newChangeFixture(t)
-	q := f.q
-	inspect := q.inspect
-	q.inspect = func(s changeSpec, at time.Time) (inspectedChange, error) {
-		if len(f.writes) > 0 {
-			return inspectedChange{}, errChangeState
-		}
-		return inspect(s, at)
-	}
-	r := f.request(t, "propose", mixedRelease)
-	decideForTest(t, q, r.ID, "approve")
-	q.poll(context.Background())
-	got := f.request(t, "status", r.ID)
-	if got.State != "partial" || got.Results[1].State != "blocked" || len(f.restored) != 0 || len(f.writes) != 1 {
-		t.Fatal(got, f.restored)
+func TestChangePreconditionFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		stale bool
+	}{
+		{"unknown target", errChangeState, false},
+		{"unavailable", context.DeadlineExceeded, false},
+		{"already changed", errNoEffect, true},
+		{"other task family", scopeError("changed family"), true},
+		{"other role", errRoleChanged, true},
+		{"other context", errKubeChanged, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newChangeFixture(t)
+			q := f.q
+			inspect := q.inspect
+			q.inspect = func(s changeSpec, at time.Time) (inspectedChange, error) {
+				if len(f.writes) > 0 {
+					return inspectedChange{}, tc.err
+				}
+				return inspect(s, at)
+			}
+			r := f.request(t, "propose", mixedRelease)
+			decideForTest(t, q, r.ID, "approve")
+			q.poll(context.Background())
+			got := f.request(t, "status", r.ID)
+			state, step, restores := "partial", "blocked", 0
+			if tc.stale {
+				state, step, restores = "rolled_back", "stale", 1
+			}
+			if got.State != state || got.Results[1].State != step || len(f.restored) != restores || len(f.writes) != 1 {
+				t.Fatal(got, f.restored)
+			}
+		})
 	}
 }
 

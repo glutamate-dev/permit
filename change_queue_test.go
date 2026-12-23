@@ -50,7 +50,7 @@ func newChangeFixture(t *testing.T) *changeFixture {
 		if s.Name == f.drift {
 			step.State = changeDigest("changed")
 		}
-		return inspectedChange{preview: step, accepted: func() string { return changeDigest(s) }, apply: func() error {
+		return inspectedChange{preview: step, accepted: func() string { return changeDigest(s) }, observe: func(context.Context) workloadState { return ready }, apply: func() error {
 			data, err := os.ReadFile(j.file.Name())
 			if err != nil || !bytes.Contains(data, []byte(`"state":"approved"`)) || !bytes.Contains(data, []byte(`"state":"applying"`)) {
 				t.Error("attempted write before recording approval and dispatch")
@@ -70,7 +70,7 @@ func newChangeFixture(t *testing.T) *changeFixture {
 		if !ok || s.Name == f.blockUndo {
 			return inspectedChange{}, errDrift
 		}
-		return inspectedChange{preview: changePreview{Spec: s, State: changeDigest(s)}, apply: func() error {
+		return inspectedChange{preview: changePreview{Spec: s, State: changeDigest(s)}, accepted: func() string { return changeDigest(s) }, observe: func(context.Context) workloadState { return ready }, apply: func() error {
 			data, err := os.ReadFile(j.file.Name())
 			if err != nil || !bytes.Contains(data, []byte(`"state":"rolling_back"`)) {
 				t.Error("restore before recording")
@@ -102,6 +102,15 @@ func decideForTest(t *testing.T, q *changeQueue, id, line string) string {
 	t.Helper()
 	if line == "approve" {
 		line += " " + id[len(id)-6:]
+		p, err := pendingReview(q.home, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range p.Steps {
+			if x.zeroDirection(false) != "" {
+				line += "\nscale-to-zero " + x.Spec.target()
+			}
+		}
 	}
 	var out bytes.Buffer
 	if err := reviewChange(q.home, id, strings.NewReader(line+"\n"), &out); err != nil {
@@ -217,7 +226,7 @@ func TestChangeStopConditions(t *testing.T) {
 }
 
 func TestChangeBindingAndRecording(t *testing.T) {
-	for _, name := range []string{"altered review", "wrong decision", "expired", "journal closed", "inactive", "agent directory"} {
+	for _, name := range []string{"altered review", "wrong decision", "missing zero confirmation", "journal closed", "inactive", "agent directory"} {
 		t.Run(name, func(t *testing.T) {
 			f := newChangeFixture(t)
 			q := f.q
@@ -235,9 +244,10 @@ func TestChangeBindingAndRecording(t *testing.T) {
 				if err := writeGrant(q.home, "decision", r.ID, changeDecision{ID: r.ID, Choice: "approve", Digest: changeDigest("wrong")}); err != nil {
 					t.Fatal(err)
 				}
-			case "expired":
-				decideForTest(t, q, r.ID, "approve")
-				e.plan.Expires = time.Now().Add(-1 * time.Second)
+			case "missing zero confirmation":
+				if err := writeGrant(q.home, "decision", r.ID, changeDecision{ID: r.ID, Choice: "approve", Digest: e.digest}); err != nil {
+					t.Fatal(err)
+				}
 			case "journal closed":
 				decideForTest(t, q, r.ID, "approve")
 				q.j.file.Close()
@@ -457,9 +467,6 @@ func TestChangePruneInterruptedReview(t *testing.T) {
 	q := f.q
 	r := f.request(t, "propose", "kube api restart")
 	decideForTest(t, q, r.ID, "revise private feedback")
-	if err := q.j.file.Close(); err != nil {
-		t.Fatal(err)
-	}
 	paths := []string{}
 	for _, kind := range []string{"change", "decision"} {
 		path, err := grantFile(q.home, kind, r.ID)
@@ -468,7 +475,7 @@ func TestChangePruneInterruptedReview(t *testing.T) {
 		}
 		paths = append(paths, path)
 	}
-	pruneReviews(q.home, time.Now())
+	pruneReviews(q.home)
 	for _, path := range paths {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatal("pruned too early", err)
@@ -482,10 +489,13 @@ func TestChangePruneInterruptedReview(t *testing.T) {
 	if err := writeGrant(q.home, "kubectl", g.Name, g); err != nil {
 		t.Fatal(err)
 	}
-	pruneReviews(q.home, time.Now().Add(time.Hour))
+	if err := q.j.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pruneReviews(q.home)
 	for _, path := range paths {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatal("expired review remained", err)
+			t.Fatal("interrupted review remained", err)
 		}
 	}
 	var saved string

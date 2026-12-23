@@ -15,6 +15,8 @@ type ecsState struct {
 	ServiceArn, ClusterArn, ServiceName, Status, SchedulingStrategy, TaskDefinition string
 	CreatedAt                                                                       json.RawMessage
 	DesiredCount                                                                    *int
+	RunningCount                                                                    *int `json:",omitempty"`
+	PendingCount                                                                    *int `json:",omitempty"`
 	DeploymentController                                                            struct{ Type string }
 	DeploymentConfiguration, NetworkConfiguration, CapacityProviderStrategy         json.RawMessage
 	Deployments                                                                     []struct {
@@ -117,6 +119,7 @@ func (b broker) inspectTask(arn string) (ecsTask, error) {
 
 func (v ecsState) configuration() string {
 	v.Deployments = nil
+	v.RunningCount, v.PendingCount = nil, nil
 	return changeDigest(v)
 }
 
@@ -138,6 +141,33 @@ func (v ecsState) primary() string {
 
 func (v ecsState) acceptance() string {
 	return changeDigest([]string{v.configuration(), v.primary()})
+}
+
+func (v ecsState) readiness() workloadState {
+	if v.primary() == "" || v.DesiredCount == nil {
+		return checkUnknown
+	}
+	for _, d := range v.Deployments {
+		if d.Status != "PRIMARY" {
+			continue
+		}
+		switch d.RolloutState {
+		case "FAILED":
+			return rolloutFailed
+		case "IN_PROGRESS":
+			return progressing
+		case "COMPLETED", "": // Some rolling services omit rolloutState.
+		default:
+			return checkUnknown
+		}
+	}
+	if v.RunningCount == nil || v.PendingCount == nil || *v.RunningCount < 0 || *v.PendingCount < 0 {
+		return checkUnknown
+	}
+	if len(v.Deployments) != 1 || *v.RunningCount != *v.DesiredCount || *v.PendingCount != 0 {
+		return progressing
+	}
+	return ready
 }
 
 // An update can still be rolling out when a later step fails. Only permit
@@ -178,13 +208,8 @@ func (b broker) changeService(name string, restore *restoration) (ecsState, erro
 		json.Unmarshal(v.DeploymentConfiguration, &config) != nil || config == nil || config.Strategy != "" && config.Strategy != "ROLLING" {
 		return zero, errChangeState
 	}
-	if restore != nil {
-		if !v.canRestore(*restore, b.ecsPrefix()+"task-definition/") {
-			return zero, errDrift
-		}
-	} else if len(v.Deployments) != 1 ||
-		v.Deployments[0].RolloutState != "" && v.Deployments[0].RolloutState != "COMPLETED" {
-		return zero, errChangeState
+	if restore != nil && (!v.canRestore(*restore, b.ecsPrefix()+"task-definition/") || restore.requireFailure && v.readiness() != rolloutFailed) {
+		return zero, errDrift
 	}
 	return v, nil
 }
@@ -210,7 +235,9 @@ func (b broker) prepareService(ctx context.Context, s changeSpec, authorized fun
 	if !ok || !taskVersion.MatchString(current) {
 		return zero, errChangeState
 	}
-	view := changePreview{Spec: s, Before: *v.DesiredCount, Current: current, State: changeDigest(v)}
+	// Running counts and rollout progress are deliberately not preconditions.
+	// Identity, primary deployment, configuration and requested scale are.
+	view := changePreview{Spec: s, Before: *v.DesiredCount, Current: current, State: v.acceptance()}
 	args := []string{"ecs", "update-service", "--cluster", v.ClusterArn, "--service", s.Name}
 	count := view.Before
 	if s.Count != nil {
@@ -250,7 +277,7 @@ func (b broker) prepareService(ctx context.Context, s changeSpec, authorized fun
 		if fields := changedTaskFields(old, next); len(fields) > 0 {
 			view.Details = append(view.Details, "Other changed settings (values hidden) · "+strings.Join(fields, ", "))
 		}
-		view.State = changeDigest([]any{v, old, next})
+		view.State = changeDigest([]any{v.acceptance(), old, next})
 		args = append(args, "--task-definition", task)
 	}
 	if s.Restart {
@@ -260,7 +287,24 @@ func (b broker) prepareService(ctx context.Context, s changeSpec, authorized fun
 	expected.DesiredCount, expected.TaskDefinition = &count, task
 	view.Target, view.Primary = expected.configuration(), v.primary()
 	var accepted string
-	return inspectedChange{preview: view, accepted: func() string { return accepted }, apply: func() error {
+	observe := func(ctx context.Context) workloadState {
+		if ctx.Err() != nil || !authorized() || accepted == "" {
+			return checkUnknown
+		}
+		live, err := b.changeService(s.Name, nil)
+		if err != nil || !authorized() {
+			return checkUnknown
+		}
+		// ECS can briefly return the previous service after UpdateService.
+		if live.acceptance() == v.acceptance() {
+			return progressing
+		}
+		if live.acceptance() != accepted {
+			return checkDrift
+		}
+		return live.readiness()
+	}
+	return inspectedChange{preview: view, accepted: func() string { return accepted }, observe: observe, apply: func() error {
 		if ctx.Err() != nil || !authorized() {
 			return errDrift
 		}
@@ -274,7 +318,7 @@ func (b broker) prepareService(ctx context.Context, s changeSpec, authorized fun
 				}
 				return errChangeState
 			}
-			if latest.acceptance() != v.acceptance() || restore == nil && changeDigest(latest) != changeDigest(v) {
+			if latest.acceptance() != v.acceptance() {
 				return errDrift
 			}
 		}

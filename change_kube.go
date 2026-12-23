@@ -30,12 +30,59 @@ type deploymentState struct {
 			}
 		}
 	}
+	Status *deploymentReadiness `json:",omitempty"`
+}
+
+type deploymentReadiness struct {
+	ObservedGeneration                       int64
+	Replicas, UpdatedReplicas                int
+	ReadyReplicas, AvailableReplicas         int
+	UnavailableReplicas, TerminatingReplicas int
+	Conditions                               []struct{ Type, Status, Reason string }
+}
+
+func (d deploymentState) readiness() workloadState {
+	s := d.Status
+	if s == nil || s.ObservedGeneration < d.Metadata.Generation {
+		return progressing
+	}
+	if s.ObservedGeneration != d.Metadata.Generation || d.Spec.Replicas == nil ||
+		min(s.Replicas, s.ReadyReplicas, s.AvailableReplicas, s.UpdatedReplicas, s.UnavailableReplicas, s.TerminatingReplicas) < 0 {
+		return checkUnknown
+	}
+	n := *d.Spec.Replicas
+	complete := s.Replicas == n && s.UpdatedReplicas == n && s.ReadyReplicas == n &&
+		s.AvailableReplicas == n && s.UnavailableReplicas == 0 && s.TerminatingReplicas == 0
+	seen, failed := false, false
+	for _, c := range s.Conditions {
+		if c.Type != "Progressing" {
+			continue
+		}
+		if seen {
+			return checkUnknown
+		}
+		seen = true
+		switch {
+		case c.Status == "True":
+		case c.Status == "False" && (c.Reason == "ProgressDeadlineExceeded" || c.Reason == "ReplicaSetCreateError") && !complete:
+			failed = true
+		default:
+			return checkUnknown
+		}
+	}
+	if failed {
+		return rolloutFailed
+	}
+	if complete {
+		return ready
+	}
+	return progressing
 }
 
 func (d deploymentState) matches(namespace, name string) bool {
 	m := d.Metadata
 	return d.Kind == "Deployment" && d.APIVersion == "apps/v1" && m.Namespace == namespace && m.Name == name &&
-		m.DeletionTimestamp == nil && m.UID != "" && len(m.UID) <= 128 && m.ResourceVersion != "" && len(m.ResourceVersion) <= 128 &&
+		m.DeletionTimestamp == nil && m.Generation > 0 && m.UID != "" && len(m.UID) <= 128 && m.ResourceVersion != "" && len(m.ResourceVersion) <= 128 &&
 		d.Spec.Replicas != nil && *d.Spec.Replicas >= 0 && len(d.Spec.Template.Spec.Containers) > 0
 }
 
@@ -51,24 +98,16 @@ func (k *kubeSession) inspectChange(ctx context.Context, s changeSpec, created t
 
 // Status updates can advance resourceVersion without changing the Deployment.
 // Check the UID, generation and expected spec, then test the latest version
-// atomically in the restoring patch. With no generation, require the exact
-// resourceVersion returned by the original write.
+// atomically in each patch. Health is checked after the write so that an
+// operator can approve a fix to a degraded Deployment.
 func (d deploymentState) configuration() string {
 	d.Metadata.ResourceVersion = ""
-	return changeDigest(d)
-}
-
-func (d deploymentState) acceptance() string {
-	if d.Metadata.Generation > 0 {
-		return d.configuration()
-	}
+	d.Status = nil
 	return changeDigest(d)
 }
 
 func (d deploymentState) expected(s changeSpec, index int, stamp string) string {
-	if d.Metadata.Generation > 0 {
-		d.Metadata.Generation++
-	}
+	d.Metadata.Generation++
 	if s.Count != nil {
 		d.Spec.Replicas = s.Count
 	}
@@ -88,23 +127,38 @@ func (d deploymentState) expected(s changeSpec, index int, stamp string) string 
 	return d.configuration()
 }
 
+func (k *kubeSession) deployment(ctx context.Context, name string) (deploymentState, error) {
+	var d deploymentState
+	if ctx.Err() != nil || !k.current() {
+		return d, errDrift
+	}
+	ns := k.grant.Namespace
+	raw, err := k.read(ctx, "/apis/apps/v1/namespaces/"+ns+"/deployments/"+name)
+	if err != nil {
+		return d, err
+	}
+	if json.Unmarshal(raw, &d) != nil || !d.matches(ns, name) {
+		return d, errChangeState
+	}
+	return d, nil
+}
+
 func (k *kubeSession) prepareDeployment(ctx context.Context, s changeSpec, created time.Time, restore *restoration) (inspectedChange, error) {
 	var zero inspectedChange
-	if !s.valid() || s.Platform != "kube" || !k.current() {
+	if !s.valid() || s.Platform != "kube" {
 		return zero, errDrift
 	}
 	ns := k.grant.Namespace
-	raw, err := k.read(ctx, "/apis/apps/v1/namespaces/"+ns+"/deployments/"+s.Name)
+	d, err := k.deployment(ctx, s.Name)
 	if err != nil {
 		return zero, err
 	}
-	var d deploymentState
-	if json.Unmarshal(raw, &d) != nil || !d.matches(ns, s.Name) || d.Spec.Paused && (s.Restart || s.Version != "") {
+	if d.Spec.Paused && (s.Restart || s.Version != "") {
 		return zero, errChangeState
 	}
 	if restore != nil && (d.configuration() != restore.original.Target ||
-		restore.accepted != "" && d.acceptance() != restore.accepted ||
-		restore.accepted == "" && d.Metadata.Generation <= 0) {
+		restore.accepted != "" && d.configuration() != restore.accepted ||
+		restore.requireFailure && d.readiness() != rolloutFailed) {
 		return zero, errDrift
 	}
 	// The API server must check both identity and version as part of the
@@ -113,7 +167,7 @@ func (k *kubeSession) prepareDeployment(ctx context.Context, s changeSpec, creat
 		{"test", "/metadata/uid", d.Metadata.UID},
 		{"test", "/metadata/resourceVersion", d.Metadata.ResourceVersion},
 	}
-	view := changePreview{Spec: s, Before: *d.Spec.Replicas, State: changeDigest(d)}
+	view := changePreview{Spec: s, Before: *d.Spec.Replicas, State: d.configuration()}
 	if s.Restart || s.Version != "" {
 		switch d.Spec.Strategy.Type {
 		case "Recreate":
@@ -123,17 +177,15 @@ func (k *kubeSession) prepareDeployment(ctx context.Context, s changeSpec, creat
 			return zero, errChangeState
 		}
 	}
-	if s.Restart || s.Version != "" || s.Count != nil && *s.Count > view.Before {
-		for _, c := range d.Spec.Template.Spec.Containers {
-			if c.Name == s.Container && s.Version != "" {
-				continue
-			}
-			if !kubeLabel.MatchString(c.Name) || imageParts(c.Image) == nil {
-				view.Details = append(view.Details, "WARNING · Check an unrecognized image reference on the host.")
-				continue
-			}
-			view.Details = append(view.Details, "Current container "+c.Name+" = "+c.Image)
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if c.Name == s.Container && s.Version != "" {
+			continue
 		}
+		if !kubeLabel.MatchString(c.Name) || imageParts(c.Image) == nil {
+			view.Details = append(view.Details, "WARNING · Check an unrecognized image reference on the host.")
+			continue
+		}
+		view.Details = append(view.Details, "Current container "+c.Name+" = "+c.Image)
 	}
 	count := view.Before
 	if s.Count != nil {
@@ -187,13 +239,21 @@ func (k *kubeSession) prepareDeployment(ctx context.Context, s changeSpec, creat
 	}
 	view.Target = d.expected(s, index, stamp)
 	var accepted string
-	return inspectedChange{preview: view, accepted: func() string { return accepted }, apply: func() error {
+	observe := func(ctx context.Context) workloadState {
+		live, err := k.deployment(ctx, s.Name)
+		if err != nil || accepted == "" || !k.current() {
+			return checkUnknown
+		}
+		if live.configuration() != accepted {
+			return checkDrift
+		}
+		return live.readiness()
+	}
+	return inspectedChange{preview: view, accepted: func() string { return accepted }, observe: observe, apply: func() error {
 		if ctx.Err() != nil || !k.current() || k.patch == nil {
 			return errDrift
 		}
-		writeCtx, cancel := context.WithDeadline(ctx, created.Add(changeLifetime))
-		defer cancel()
-		out, err := k.patch(writeCtx, s.Name, patch)
+		out, err := k.patch(ctx, s.Name, patch)
 		if err != nil {
 			return err
 		}
@@ -215,7 +275,7 @@ func (k *kubeSession) prepareDeployment(ctx context.Context, s changeSpec, creat
 		if updated.configuration() != view.Target {
 			return errUnconfirmed
 		}
-		accepted = updated.acceptance()
+		accepted = updated.configuration()
 		return nil
 	}}, nil
 }

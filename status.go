@@ -127,13 +127,22 @@ func summarize(f *os.File, timeline bool) (sessionSummary, error) {
 				inFlight[label] = "interrupted"
 			case "applying":
 				inFlight[label] = "unconfirmed"
+			case "verifying":
+				s.Writes++
+				inFlight[label] = "verify_unknown"
+			case "checking_restore":
+				s.Writes++
+				s.Restores++
+				inFlight[label] = "restore_unknown"
 			case "rolling_back":
 				inFlight[label] = "interrupted"
 				if a.Step > 0 {
 					inFlight[label] = "rollback_unconfirmed"
 				}
 			case "applied", "rolled_back", "count_restored":
-				if a.Step > 0 {
+				// Earlier versions logged accepted writes without a separate
+				// readback phase. Keep their counts without double-counting.
+				if a.Step > 0 && inFlight[label] != "verify_unknown" && inFlight[label] != "restore_unknown" {
 					s.Writes++
 					if a.State != "applied" {
 						s.Restores++

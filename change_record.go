@@ -100,10 +100,14 @@ func lockRecovery(home, id string) (changePlan, *os.File, error) {
 }
 
 func recoveryPlan(f *os.File) (changePlan, error) {
+	st, err := f.Stat()
+	if err != nil || !time.Now().Before(st.ModTime().Add(historyLifetime)) {
+		return changePlan{}, errRecovery
+	}
 	data, err := io.ReadAll(io.LimitReader(f, 65538))
 	var p changePlan
 	if err != nil || len(data) > 65537 || json.Unmarshal(data, &p) != nil || !p.valid() ||
-		p.Session+"."+p.ID+".json" != filepath.Base(f.Name()) || !time.Now().Before(p.Created.Add(historyLifetime)) {
+		p.Session+"."+p.ID+".json" != filepath.Base(f.Name()) {
 		return changePlan{}, errRecovery
 	}
 	return p, nil
@@ -177,7 +181,7 @@ func recordedChange(path string, p changePlan) (*queuedChange, error) {
 	if lockErr != nil && !active {
 		return nil, errRecovery
 	}
-	e := &queuedChange{plan: p, digest: changeDigest(p), receipt: changeReceipt{ID: p.ID, Expires: p.Expires}}
+	e := &queuedChange{plan: p, digest: changeDigest(p), receipt: changeReceipt{ID: p.ID}}
 	for _, step := range p.Steps {
 		e.receipt.Results = append(e.receipt.Results, changeResult{Target: step.Spec.target(), State: "waiting"})
 	}
@@ -215,7 +219,7 @@ func recordedChange(path string, p changePlan) (*queuedChange, error) {
 			continue
 		}
 		e.receipt.Results[i].State = a.State
-		if a.State == "applied" {
+		if a.State == "applied" || a.State == "verifying" {
 			e.accepted[i] = a.Accepted
 		}
 	}
@@ -228,11 +232,15 @@ func recordedChange(path string, p changePlan) (*queuedChange, error) {
 			switch r.State {
 			case "applying":
 				e.receipt.Results[i].State = "unconfirmed"
+			case "verifying":
+				e.receipt.Results[i].State = "verify_unknown"
 			case "waiting":
 				e.receipt.Results[i].State = "skipped"
 			}
 			if r.Rollback == "rolling_back" {
 				e.receipt.Results[i].Rollback = "rollback_unconfirmed"
+			} else if r.Rollback == "checking_restore" {
+				e.receipt.Results[i].Rollback = "restore_unknown"
 			}
 		}
 	}

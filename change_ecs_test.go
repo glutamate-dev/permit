@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,8 +17,9 @@ type changeECSFixture struct {
 	writes                        []string
 	badRole, changed, unconfirmed bool
 	taskRole                      string
-	last                          string
+	last, live                    string
 	stateful, applied, denied     bool
+	draining, failed              bool
 }
 
 func (f *changeECSFixture) broker(t *testing.T) *broker {
@@ -25,7 +27,7 @@ func (f *changeECSFixture) broker(t *testing.T) *broker {
 	s.RoleID = changeRole
 	prefix := "arn:aws:ecs:" + s.Region + ":" + s.Account + ":"
 	service := func(count int, revision, id string) string {
-		return fmt.Sprintf(`{"serviceArn":"%sservice/demo/worker","clusterArn":"%scluster/demo","serviceName":"worker","createdAt":"2026-09-10","status":"ACTIVE","schedulingStrategy":"REPLICA","taskDefinition":"%stask-definition/worker:%s","desiredCount":%d,"deploymentController":{"type":"ECS"},"deploymentConfiguration":{"strategy":"ROLLING"},"deployments":[{"status":"PRIMARY","id":"%s","taskDefinition":"%stask-definition/worker:%s","rolloutState":"COMPLETED"}],"events":[{"message":"private"}]}`, prefix, prefix, prefix, revision, count, id, prefix, revision)
+		return fmt.Sprintf(`{"serviceArn":"%sservice/demo/worker","clusterArn":"%scluster/demo","serviceName":"worker","createdAt":"2026-09-10","status":"ACTIVE","schedulingStrategy":"REPLICA","taskDefinition":"%stask-definition/worker:%s","desiredCount":%d,"runningCount":%d,"pendingCount":0,"deploymentController":{"type":"ECS"},"deploymentConfiguration":{"strategy":"ROLLING"},"deployments":[{"status":"PRIMARY","id":"%s","taskDefinition":"%stask-definition/worker:%s","rolloutState":"COMPLETED"}],"events":[{"message":"private"}]}`, prefix, prefix, prefix, revision, count, count, id, prefix, revision)
 	}
 	return &broker{s, func(args ...string) ([]byte, error) {
 		cmd := strings.Join(args, " ")
@@ -43,9 +45,14 @@ func (f *changeECSFixture) broker(t *testing.T) *broker {
 		}
 		switch {
 		case cmd == "ecs describe-services --cluster demo --services worker":
-			if f.stateful && f.applied {
-				current := service(3, "7", "updated")
-				current = strings.Replace(current, `"rolloutState":"COMPLETED"}`, `"rolloutState":"IN_PROGRESS"},{"status":"ACTIVE","id":"old","taskDefinition":"`+prefix+`task-definition/worker:6"}`, 1)
+			if f.live != "" {
+				current := f.live
+				if f.applied && f.draining {
+					current = strings.Replace(current, `"rolloutState":"COMPLETED"}`, `"rolloutState":"IN_PROGRESS"},{"status":"ACTIVE","id":"old","taskDefinition":"`+prefix+`task-definition/worker:6"}`, 1)
+				}
+				if f.applied && f.failed {
+					current = strings.Replace(current, `"rolloutState":"COMPLETED"`, `"rolloutState":"FAILED"`, 1)
+				}
 				if f.changed {
 					current = strings.Replace(current, `"id":"updated"`, `"id":"concurrent"`, 1)
 				}
@@ -76,7 +83,8 @@ func (f *changeECSFixture) broker(t *testing.T) *broker {
 					t.Error(cmd)
 				}
 				f.applied = false
-				return []byte(`{"service":` + service(2, "6", "restored") + `}`), nil
+				f.live = service(2, "6", "restored")
+				return []byte(`{"service":` + f.live + `}`), nil
 			}
 			f.applied = true
 			if f.unconfirmed {
@@ -92,7 +100,8 @@ func (f *changeECSFixture) broker(t *testing.T) *broker {
 			if strings.Contains(cmd, "--desired-count 3") {
 				count = 3
 			}
-			return []byte(`{"service":` + service(count, rev, id) + `}`), nil
+			f.live = service(count, rev, id)
+			return []byte(`{"service":` + f.live + `}`), nil
 		}
 		t.Errorf("unexpected command %s", cmd)
 		return nil, errDenied
@@ -230,7 +239,7 @@ func TestChangeECSScope(t *testing.T) {
 
 func TestChangeECSRecoveryDrift(t *testing.T) {
 	ctx := context.Background()
-	f := &changeECSFixture{stateful: true}
+	f := &changeECSFixture{stateful: true, draining: true}
 	b := f.broker(t)
 	current := func() bool { return true }
 	x, err := b.inspectECSChange(ctx, testSpec(t, "ecs worker desired=3 task=worker:7"), current)
@@ -260,5 +269,102 @@ func TestChangeECSRecoveryDrift(t *testing.T) {
 	}
 	if len(f.writes) != 1 {
 		t.Fatal(f.writes)
+	}
+}
+
+func TestChangeECSReadback(t *testing.T) {
+	ctx := context.Background()
+	f := new(changeECSFixture)
+	b := f.broker(t)
+	authorized := func() bool { return true }
+	x, err := b.inspectECSChange(ctx, testSpec(t, "ecs worker desired=3 task=worker:7"), authorized)
+	if err != nil || x.apply() != nil {
+		t.Fatal(err)
+	}
+	updated := f.live
+	for _, tc := range []struct {
+		name, live string
+		want       workloadState
+	}{
+		{"old value", "", progressing},
+		{"fewer tasks", strings.Replace(updated, `"runningCount":3`, `"runningCount":1`, 1), progressing},
+		{"pending tasks", strings.Replace(updated, `"pendingCount":0`, `"pendingCount":1`, 1), progressing},
+		{"counts unknown", strings.Replace(updated, `"pendingCount":0,`, "", 1), checkUnknown},
+		{"other version", strings.ReplaceAll(updated, "worker:7", "worker:8"), checkDrift},
+		{"other service", strings.Replace(updated, "2026-09-10", "2026-09-11", 1), checkDrift},
+		{"other primary", strings.Replace(updated, "updated", "other", 1), checkDrift},
+		{"other scale", strings.Replace(updated, `"desiredCount":3`, `"desiredCount":4`, 1), checkDrift},
+		{"invalid primary", strings.Replace(updated, "PRIMARY", "ACTIVE", 1), checkUnknown},
+		{"in progress", strings.Replace(updated, "COMPLETED", "IN_PROGRESS", 1), progressing},
+		{"failure", strings.Replace(updated, "COMPLETED", "FAILED", 1), rolloutFailed},
+		{"unrecognized", strings.Replace(updated, "COMPLETED", "OTHER", 1), checkUnknown},
+		{"no rollout field", strings.Replace(updated, `,"rolloutState":"COMPLETED"`, "", 1), ready},
+		{"ready", updated, ready},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.live = tc.live
+			if got := x.observe(ctx); got != tc.want {
+				t.Fatal(got, tc.want)
+			}
+		})
+	}
+	f.draining = true
+	if got := x.observe(ctx); got != progressing {
+		t.Fatal("old deployment still present", got)
+	}
+	f.draining = false
+	f.badRole = true
+	if got := x.observe(ctx); got != checkUnknown {
+		t.Fatal("role changed", got)
+	}
+	if len(f.writes) != 1 {
+		t.Fatal("duplicate write")
+	}
+}
+
+func TestChangeECSDegraded(t *testing.T) {
+	ctx := context.Background()
+	f := &changeECSFixture{stateful: true}
+	b := f.broker(t)
+	current := func() bool { return true }
+	s := testSpec(t, "ecs worker desired=3 task=worker:7")
+	x, err := b.inspectECSChange(ctx, s, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := b.changeService("worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Deployments[0].RolloutState = "FAILED"
+	*before.RunningCount = 0
+	raw, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.live = string(raw)
+	repair, err := b.inspectECSChange(ctx, s, current)
+	if err != nil || changeDigest(repair.preview) != changeDigest(x.preview) {
+		t.Fatal("health blocked repair", err)
+	}
+	if err = x.apply(); err != nil {
+		t.Fatal(err)
+	}
+	f.failed = true
+	r := restoration{original: x.preview, accepted: x.accepted(), requireFailure: true}
+	inverse, ok := x.preview.inverse()
+	if !ok {
+		t.Fatal(x.preview)
+	}
+	undo, err := b.prepareService(ctx, inverse, current, &r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.failed = false
+	if err = undo.apply(); !errors.Is(err, errDrift) || len(f.writes) != 1 {
+		t.Fatal("failure cleared before recovery", err, f.writes)
+	}
+	if _, err = b.prepareService(ctx, inverse, current, &r); !errors.Is(err, errDrift) {
+		t.Fatal("recovered since last poll", err)
 	}
 }

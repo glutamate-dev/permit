@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const changeDeployment = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api","namespace":"shop","uid":"uid-23","resourceVersion":"41"},"spec":{"replicas":2,"template":{"metadata":{"annotations":{"keep":"private"}},"spec":{"containers":[{"name":"web","image":"registry.test/shop/web:v1","env":[{"value":"private"}]}]}}}}`
+const changeDeployment = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api","namespace":"shop","uid":"uid-23","resourceVersion":"41","generation":10},"spec":{"replicas":2,"template":{"metadata":{"annotations":{"keep":"private"}},"spec":{"containers":[{"name":"web","image":"registry.test/shop/web:v1","env":[{"value":"private"}]}]}}}}`
 
 func TestChangeKube(t *testing.T) {
 	home := physicalDir(t)
@@ -48,7 +48,7 @@ func TestChangeKube(t *testing.T) {
 			bytes.Contains(data, []byte("private")) {
 			t.Fatal(string(data))
 		}
-		out := strings.Replace(raw, `"41"`, `"42"`, 1)
+		out := strings.NewReplacer(`"41"`, `"42"`, `"generation":10`, `"generation":11`).Replace(raw)
 		return []byte(strings.Replace(out, `"keep":`, `"kubectl.kubernetes.io/restartedAt":"`+stamp+`","keep":`, 1)), nil
 	}
 	for _, s := range []string{"kube api replicas=2", "kube api image:web=other/web:v2", "kube api image:other=registry.test/shop/web:v2", "kube api image:web=registry.test/shop/web:v1"} {
@@ -95,7 +95,7 @@ func changeKubeServer(t *testing.T, home, cwd, mode string) (*kubeSession, *atom
 		t.Skip("requires trusted kubectl")
 	}
 	var patches atomic.Int32
-	initial := strings.Replace(changeDeployment, `"resourceVersion":"41"`, `"resourceVersion":"41","generation":10`, 1)
+	initial := changeDeployment
 	updated := strings.NewReplacer(`"41"`, `"42"`, `"replicas":2`, `"replicas":3`, "web:v1", "web:v2", `"generation":10`, `"generation":11`).Replace(initial)
 	restored := strings.NewReplacer(`"41"`, `"44"`, `"generation":10`, `"generation":12`).Replace(initial)
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +125,18 @@ func changeKubeServer(t *testing.T, home, cwd, mode string) (*kubeSession, *atom
 			} else if patches.Load() == 2 {
 				body = restored
 			}
+			var d deploymentState
+			if err := json.Unmarshal([]byte(body), &d); err != nil {
+				t.Error(err)
+				w.WriteHeader(500)
+				return
+			}
+			n := *d.Spec.Replicas
+			status := fmt.Sprintf(`"observedGeneration":%d,"replicas":%d,"updatedReplicas":%d,"readyReplicas":%d,"availableReplicas":%d`, d.Metadata.Generation, n, n, n, n)
+			if mode == "failed" && patches.Load() == 1 {
+				status = `"observedGeneration":11,"replicas":3,"conditions":[{"type":"Progressing","status":"False","reason":"ProgressDeadlineExceeded"}]`
+			}
+			body = strings.TrimSuffix(body, "}") + `,"status":{` + status + `}}`
 			io.WriteString(w, body)
 		case "PATCH /apis/apps/v1/namespaces/shop/deployments/api":
 			n := patches.Add(1)
@@ -223,7 +235,7 @@ func TestChangeMixedRelease(t *testing.T) {
 // Exercise both directions of a mixed rollback through real kubectl and
 // restore an ambiguous write only after a new, interactive recovery review.
 func TestChangeProviderRecovery(t *testing.T) {
-	for _, mode := range []string{"auto", "denied", "lost", "drift", "manual", "revoked"} {
+	for _, mode := range []string{"auto", "denied", "lost", "drift", "manual", "revoked", "failed", "ecs failed"} {
 		t.Run(mode, func(t *testing.T) {
 			home, cwd := physicalDir(t), physicalDir(t)
 			k, patches := changeKubeServer(t, home, cwd, mode)
@@ -232,13 +244,14 @@ func TestChangeProviderRecovery(t *testing.T) {
 			ecs := &changeECSFixture{stateful: true}
 			kubeLine, ecsLine, _ := strings.Cut(mixedRelease, "\n")
 			line := kubeLine
-			if mode == "auto" || mode == "denied" {
+			if mode == "auto" || mode == "denied" || mode == "ecs failed" {
 				b = ecs.broker(t)
 				if _, err := settings(home, cwd, &b.scope); err != nil {
 					t.Fatal(err)
 				}
 				line = mixedRelease
 				ecs.denied = mode == "auto"
+				ecs.failed = mode == "ecs failed"
 				if mode == "denied" {
 					line = ecsLine + "\n" + kubeLine
 				}
@@ -257,13 +270,29 @@ func TestChangeProviderRecovery(t *testing.T) {
 			if err = j.close(false); err != nil {
 				t.Fatal(err)
 			}
+			if mode == "ecs failed" {
+				if got.State != "rolled_back" || got.Results[1].State != "rollout_failed" || got.Results[1].Rollback != "rolled_back" || got.Results[0].Rollback != "rolled_back" || patches.Load() != 2 || len(ecs.writes) != 2 || ecs.applied {
+					t.Fatal(got, patches.Load(), ecs.writes)
+				}
+				return
+			}
 			if b != nil {
 				if got.State != "rolled_back" || got.Results[1].State != "denied" || patches.Load()+int32(len(ecs.writes)) != 3 || ecs.applied {
 					t.Fatal(got, patches.Load(), ecs.writes)
 				}
 				return
 			}
-			if patches.Load() != 1 || mode == "lost" && got.State != "unconfirmed" || mode != "lost" && got.State != "applied" {
+			if mode == "failed" {
+				if got.State != "rolled_back" || got.Results[0].State != "rollout_failed" || got.Results[0].Rollback != "rolled_back" || patches.Load() != 2 {
+					t.Fatal(got, patches.Load())
+				}
+				return
+			}
+			want := "applied"
+			if mode == "lost" || mode == "drift" {
+				want = "unconfirmed"
+			}
+			if patches.Load() != 1 || got.State != want {
 				t.Fatal(got, patches.Load())
 			}
 			if mode == "revoked" {
@@ -281,5 +310,85 @@ func TestChangeProviderRecovery(t *testing.T) {
 				t.Fatal(err, patches.Load(), out.String())
 			}
 		})
+	}
+}
+
+func TestChangeKubeReadiness(t *testing.T) {
+	const failed = `"conditions":[{"type":"Progressing","status":"False","reason":"ProgressDeadlineExceeded"}]`
+	const counts = `"replicas":2,"updatedReplicas":2,"readyReplicas":2,"availableReplicas":2`
+	for _, tc := range []struct {
+		name, status string
+		count        int
+		want         workloadState
+	}{
+		{"not observed", `{}`, 2, progressing},
+		{"old failure", `{"observedGeneration":9,` + failed + `}`, 2, progressing},
+		{"old healthy", `{"observedGeneration":9,` + counts + `}`, 2, progressing},
+		{"unavailable", `{"observedGeneration":10,"replicas":2,"readyReplicas":2,"updatedReplicas":2}`, 2, progressing},
+		{"terminating", `{"observedGeneration":10,` + counts + `,"terminatingReplicas":1}`, 2, progressing},
+		{"failed", `{"observedGeneration":10,` + failed + `}`, 2, rolloutFailed},
+		{"early failure", `{"observedGeneration":10,"conditions":[{"type":"Progressing","status":"False","reason":"ReplicaSetCreateError"}]}`, 2, rolloutFailed},
+		{"conflict", `{"observedGeneration":10,` + counts + `,` + failed + `}`, 2, checkUnknown},
+		{"future", `{"observedGeneration":11,` + counts + `}`, 2, checkUnknown},
+		{"negative", `{"observedGeneration":10,"updatedReplicas":-1}`, 2, checkUnknown},
+		{"complete", `{"observedGeneration":10,` + counts + `}`, 2, ready},
+		{"zero", `{"observedGeneration":10}`, 0, ready},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var d deploymentState
+			d.Spec.Replicas = &tc.count
+			d.Metadata.Generation = 10
+			if err := json.Unmarshal([]byte(tc.status), &d.Status); err != nil {
+				t.Fatal(err)
+			}
+			if got := d.readiness(); got != tc.want {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestChangeKubeDegraded(t *testing.T) {
+	home := physicalDir(t)
+	g := sampleKube(home)
+	if err := writeGrant(home, "kubectl", g.Name, g); err != nil {
+		t.Fatal(err)
+	}
+	live := changeDeployment
+	k := &kubeSession{grant: g, home: home, read: func(context.Context, string) ([]byte, error) { return []byte(live), nil }}
+	ctx := context.Background()
+	s := testSpec(t, "kube api replicas=3")
+	at := time.Now()
+	x, err := k.inspectChange(ctx, s, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range [][2]string{{"uid-23", "uid-24"}, {"web:v1", "web:v3"}, {`"replicas":2`, `"replicas":1`}, {`"generation":10`, `"generation":11`}} {
+		live = strings.Replace(changeDeployment, change[0], change[1], 1)
+		other, err := k.inspectChange(ctx, s, at)
+		if err != nil || changeDigest(other.preview) == changeDigest(x.preview) {
+			t.Fatal(change, err)
+		}
+	}
+	live = strings.Replace(changeDeployment, `"41"`, `"42"`, 1)
+	live = strings.TrimSuffix(live, "}") + `,"status":{"observedGeneration":10,"conditions":[{"type":"Progressing","status":"False","reason":"ProgressDeadlineExceeded"}]}}`
+	k.patch = func(ctx context.Context, name string, data []byte) ([]byte, error) {
+		var ops []patchOperation
+		if json.Unmarshal(data, &ops) != nil || len(ops) != 3 || ops[1] != (patchOperation{"test", "/metadata/resourceVersion", "42"}) {
+			t.Fatal("did not use latest resourceVersion", string(data))
+		}
+		live = strings.NewReplacer(`"42"`, `"43"`, `"generation":10`, `"generation":11`, `"replicas":2`, `"replicas":3`).Replace(live)
+		return []byte(live), nil
+	}
+	repaired, err := k.inspectChange(ctx, s, at)
+	if err != nil || changeDigest(repaired.preview) != changeDigest(x.preview) {
+		t.Fatal("status update blocked a repair", err)
+	}
+	if err = repaired.apply(); err != nil || repaired.observe(ctx) != progressing {
+		t.Fatal("stale failure acted on", err)
+	}
+	live = strings.Replace(live, "uid-23", "uid-24", 1)
+	if got := repaired.observe(ctx); got != checkDrift {
+		t.Fatal(got)
 	}
 }

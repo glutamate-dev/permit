@@ -417,7 +417,7 @@ no injected prompts. Keep the session open. Closing it cancels pending proposals
   primary deployment and the ECS rolling controller.
 - Use `permit changes help` for the grammar. Each session allows four
   outstanding sets and 32 sets total. A duplicate normally returns the
-  existing receipt. A revision, expired or stale plan, or pre-write failure
+  existing receipt. A revision, stale plan or pre-write failure
   needs a fresh proposal and review.
 
 ### Review in a separate host terminal
@@ -440,28 +440,43 @@ feedback to decline, or `revise` followed by instructions for a new plan.
 Press Enter to defer. Feedback goes to the agent and may reach its model
 provider. Keep it free of secrets.
 
+**Scaling to zero needs a separate confirmation for each target.** After
+the approval code, type the exact phrase shown for each affected target,
+such as `scale-to-zero kube api` or `scale-to-zero ecs worker`. This also
+applies when automatic recovery could take a workload back to zero.
+An empty, incomplete or incorrect confirmation leaves the whole set pending.
+
 Review the artifacts independently. New code can use the workload's existing
 permissions and secrets. Tags can move, including on restart. A task revision
 replaces the full definition. Permit shows container images and flags other
 changed fields while hiding their values. Check the actual commands, secret
 access, resource requests and costs before approving.
 
-### What the defaults protect
+### What Permit verifies
 
-The eight-target limit bounds the number of workloads affected by one
-decision. The 0–100 count range limits a single scale request, though
-zero can cause downtime and even one task can be costly. The 15-minute
-window starts when preparation begins and limits the lifetime of the
-approval, including automatic recovery. These are conservative starting
-values. They do not measure costs, workload criticality or rollout success.
+Approval has no fixed expiry. It covers one exact plan in the original
+live session. Permit checks every target before the first write and
+rechecks each one just before its turn. The grant or AWS scope, identity,
+current version and requested replica or task count must still match the
+review. A degraded workload can be repaired. Changes in readiness alone
+do not invalidate the plan.
 
-Permit binds approval to the session, exact plan and inspected state. It
-checks the whole set before the first write and each target again before
-its turn. A changed grant, role or relevant resource state can invalidate
-the plan. A Kubernetes [JSON Patch](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources)
-tests the Deployment UID and resource version in the same request.
-[ECS UpdateService](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html)
-has no equivalent condition. Concurrent changes can race the last check.
+**After each accepted write**, including a restore, Permit reads the target
+again. It waits for the exact change and provider readiness before sending
+the next write.
+
+| Target | Before dispatch | Required after dispatch |
+| --- | --- | --- |
+| Kubernetes Deployment | Same UID, generation, images and replica count. The [JSON Patch](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources) tests the UID and latest resource version atomically. | Expected generation, configuration and restart marker if requested. The [controller](https://kubernetes.io/docs/reference/kubernetes-api/apps/deployment-v1/) has observed that generation. Total, updated, ready and available replicas equal the target count, with none reported unavailable or terminating. |
+| ECS service | Same service incarnation, primary deployment, configuration, task definition and desired count. [UpdateService](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_UpdateService.html) has no conditional update, so concurrent changes can race the last check. | Exact configuration and primary deployment returned by the update. A restart or new revision must create a new primary. [Only that deployment remains](https://docs.aws.amazon.com/cli/latest/reference/ecs/wait/services-stable.html), running equals desired, no tasks are pending and the rollout is complete when ECS reports a state. |
+
+Permit checks immediately and then every five seconds for up to 12 minutes
+per write. This gives Kubernetes time to report its default 600-second
+[progress deadline](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#progress-deadline-seconds).
+A timeout stops the set for manual verification. The workload may still
+converge. After readiness passes, Permit moves on without continuous monitoring.
+Check application behavior independently, especially with a target count
+of zero. The count and target limits do not predict cost or availability.
 
 ### Automatic rollback
 
@@ -472,11 +487,19 @@ the forward plan at the first failure.
 | What happened | What Permit does |
 | --- | --- |
 | A provider explicitly rejects a write or the next target is stale | Attempts to restore earlier confirmed changes in reverse order. |
-| A write times out, returns an unreadable reply or has an uncertain outcome | Sends no further writes. Leaves the set in place for manual verification. |
+| The exact rollout reports failure | Rechecks the failure, restores the failed target when safe, then restores earlier verified changes in reverse order. |
+| A write times out, the result is unclear or readback differs from the accepted change | Sends no further writes. Leaves the set in place for manual verification. |
 | An earlier target has changed, access is unavailable or the inverse exceeds the limits | Skips that target and reports incomplete recovery. |
-| A recovery write has an uncertain result | Stops all further writes immediately. |
-| The approval expires, the session exits or recording fails | Stops authorization. Check the history for outstanding writes. |
-| A later rollout stalls or fails health checks | No automatic action. Check the workload and review a manual rollback. |
+| A recovery write has an uncertain result or fails readiness verification | Stops further recovery writes immediately. |
+| The session exits or recording fails | Stops execution. Check the history for outstanding writes. |
+| The application fails after readiness passed | Check live state and review a manual rollback. |
+
+Permit recognizes a [Kubernetes failure](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#failed-deployment)
+when the observed generation matches and `Progressing=False` reports
+`ProgressDeadlineExceeded` or `ReplicaSetCreateError`. On ECS the matching
+[primary deployment](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_Deployment.html)
+must report `FAILED`. A stale status, a slow rollout or an unfamiliar
+provider response cannot authorize automatic recovery.
 
 Permit restores previous counts, image references and task definition
 revisions. Restarting containers, lost traffic, external side effects
@@ -484,9 +507,11 @@ and charges cannot be undone. A combined scale and restart can restore
 only the count. Restoring a tag can run different code if the tag moved.
 Recovery can trigger a new rollout and can itself fail.
 
-An `applied` or `rolled_back` result confirms API acceptance only. Verify
-rollout health separately. The agent's status includes the forward state
-and a separate `rollback` field for each affected step. Review `partial`
+The agent's status includes the forward state and a separate `rollback`
+field for each affected step. `verifying` and `checking_restore` mean that
+the provider accepted the write and Permit is checking readiness.
+`applied` and `rolled_back` indicate that verification passed.
+`rollout_failed` preserves the reason for a recovery. Review `partial`
 and `unconfirmed` results before taking further action. A server error
 alone does not establish a rejection. Permit recognizes selected explicit
 denials and treats unfamiliar CLI diagnostics as uncertain.
@@ -504,9 +529,10 @@ permit changes rollback ID
 
 The rollback command checks the original workspace, current grants, identity
 and live targets. It shows the eligible changes and any skipped targets
-before asking for a fresh `rollback` code. Press Enter to cancel. A manual
-review has a fresh 15-minute window. Permit rechecks those same targets
-after confirmation. A previously uncertain write can be restored only if
+before asking for a fresh `rollback` code. A restore to zero also needs a
+separate `scale-to-zero` confirmation per target. Press Enter to cancel.
+Permit rechecks the eligible targets after confirmation and verifies each
+restore before continuing. A previously uncertain write can be restored only if
 the target now matches the expected effect. This match cannot prove who
 made the change. Verify the actual incident before confirming.
 
@@ -518,7 +544,7 @@ No command can restore a changed or replaced target by force.
 
 The [local trust boundary](#local-trust-boundary) applies. Pending reviews
 and decisions live in the protected Permit directory. They are removed at
-completion or normal exit. New change sessions prune expired review files
+completion or normal exit. New change sessions prune abandoned reviews
 after an interruption. Before writing, Permit keeps the approved plan
 privately beside its session journal for up to 30 days, subject to the 1 GiB
 history budget. It includes the workspace, grant or AWS scope, previous and

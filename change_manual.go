@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -73,10 +72,11 @@ func manualRollback(home, id string, in io.Reader, out io.Writer, open recoveryF
 	}
 	j := &journal{file: f}
 	created := time.Now().UTC()
-	deadline := created.Add(changeLifetime)
-	if expires := p.Created.Add(historyLifetime); expires.Before(deadline) {
-		deadline = expires
+	record, err := lock.Stat()
+	if err != nil {
+		return errRecovery
 	}
+	deadline := record.ModTime().Add(historyLifetime)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	q := open(ctx, home, j, p)
@@ -103,9 +103,11 @@ func manualRollback(home, id string, in io.Reader, out io.Writer, open recoveryF
 		}
 		if e.accepted[i] == "" || result.Rollback == "rollback_unconfirmed" {
 			fmt.Fprintln(&text, "   WARNING · uncertain outcome. A matching live target does not prove which actor changed it.")
+		} else if strings.HasPrefix(result.State, "verify_") || strings.HasPrefix(result.Rollback, "restore_") {
+			fmt.Fprintln(&text, "   WARNING · Previous verification did not pass. Check current workload health before restoring.")
 		}
 		step, err := q.restore(e.guard(i), created)
-		if err != nil || step.apply == nil {
+		if err != nil || !step.executable() {
 			fmt.Fprintln(&text, "   Skip · target changed, already restored, or access could not be verified. Check manually.")
 			continue
 		}
@@ -123,21 +125,23 @@ func manualRollback(home, id string, in io.Reader, out io.Writer, open recoveryF
 	}
 	e.manual = changeDigest([]any{e.digest, created, review})
 	fmt.Fprintln(&text, "\nRestoring a version can start another rollout. Tags can move. Restarts and external effects cannot be undone.")
-	if p.ECS != nil {
-		fmt.Fprintln(&text, "ECS has no conditional update. Concurrent changes may race the final check.")
-	}
-	fmt.Fprintf(&text, "Review expires %s\nRecovery SHA-256  %s\n", deadline.Format(time.RFC3339), e.manual)
+	p.renderChecks(&text)
+	fmt.Fprintf(&text, "Recovery record retained until %s at the latest\nRecovery SHA-256  %s\n", deadline.Format(time.RFC3339), e.manual)
 	challenge := "rollback " + id[len(id)-6:]
 	fmt.Fprintf(&text, "Type %q to restore %s, or Enter to cancel.\n> ", challenge, quantity(len(review), "eligible target"))
 	if _, err = io.WriteString(out, text.String()); err != nil {
 		return err
 	}
-	line, err := bufio.NewReader(io.LimitReader(in, 64)).ReadString('\n')
+	reader := decisionReader(in)
+	line, err := reader.ReadString('\n')
 	if err == nil && line == "\n" {
 		return nil
 	}
 	if err != nil || line != challenge+"\n" || ctx.Err() != nil {
 		return errors.New("No recovery approved")
+	}
+	if _, err = p.confirmZero(reader, out, review); err != nil {
+		return err
 	}
 	result := q.rollback(ctx, e, created, review)
 	if q.update(e, -1, result) != nil {

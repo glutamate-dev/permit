@@ -24,9 +24,11 @@ const changeUsage = `Host commands
 
 Select one or both platforms. ECS needs a role-pinned checkout scope.
 Review in a separate trusted host terminal. Approval starts execution.
-Pending proposals expire after 15 minutes or at session exit.
-Approval includes conditional rollback after a rejected write or stale target.
-Uncertain writes require manual review. Recovery records last up to 30 days.`
+Approval is bound to the live session and the reviewed state. Scaling to
+zero requires separate confirmation. Permit verifies readiness after each
+write. Rejections, stale targets and confirmed rollout failures can trigger
+the approved rollback. Uncertain outcomes stop execution for manual review.
+Recovery records last up to 30 days.`
 
 func changesCommand(args []string, in io.Reader, out io.Writer) error {
 	dir := clientDir()
@@ -173,7 +175,7 @@ func launchChanges(home, cwd string, args []string) (result error) {
 	if err != nil {
 		return err
 	}
-	pruneReviews(home, time.Now())
+	pruneReviews(home)
 	q := newChangeQueue(ctx, j, home, cwd, agent, k, aws)
 	done := make(chan struct{})
 	go func() { defer close(done); q.watch(ctx) }()
@@ -191,7 +193,7 @@ func launchChanges(home, cwd string, args []string) (result error) {
 }
 
 func newChangeQueue(ctx context.Context, j *journal, home, cwd, agent string, k *kubeSession, aws *broker) *changeQueue {
-	q := &changeQueue{home: home, j: j, base: changePlan{Workspace: cwd, Agent: agent, AutoRollback: true}}
+	q := &changeQueue{home: home, j: j, base: changePlan{Workspace: cwd, Agent: agent, AutoRollback: true, VerifyReady: true}}
 	if k != nil {
 		g := k.grant
 		q.base.Kube = &changeKubeScope{g.Name, g.Context, g.Namespace, g.Fingerprint, g.Created}
@@ -206,7 +208,7 @@ func newChangeQueue(ctx context.Context, j *journal, home, cwd, agent string, k 
 			return k.prepareDeployment(ctx, s, created, r)
 		case s.Platform == "ecs" && aws != nil:
 			current := func() bool {
-				return q.currentECS(aws) && time.Now().Before(created.Add(changeLifetime))
+				return q.currentECS(aws)
 			}
 			return aws.prepareService(ctx, s, current, r)
 		}

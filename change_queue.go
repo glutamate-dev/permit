@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-const changeLifetime = 15 * time.Minute
-
 var changeID = regexp.MustCompile(`^cs-[a-z2-7]{16}$`)
 
 type changeKubeScope struct {
@@ -28,15 +26,18 @@ type changeKubeScope struct {
 // from its in-memory copy, never from a path supplied by a client.
 type changePlan struct {
 	ID, Session, Agent, Workspace string
-	Created, Expires              time.Time
+	Created                       time.Time
+	LegacyExpiry                  time.Time        `json:"Expires,omitzero"` // Preserve the digest of retained records from older versions.
 	Kube                          *changeKubeScope `json:",omitempty"`
 	ECS                           *scope           `json:",omitempty"`
 	Steps                         []changePreview
 	AutoRollback                  bool
+	VerifyReady                   bool `json:",omitempty"`
 }
 
 type changeDecision struct {
 	ID, Digest, Choice, Feedback string
+	ConfirmedZero                bool `json:",omitempty"`
 }
 
 type changeResult struct {
@@ -48,7 +49,6 @@ type changeResult struct {
 type changeReceipt struct {
 	ID       string         `json:"id"`
 	State    string         `json:"state"`
-	Expires  time.Time      `json:"expires"`
 	Results  []changeResult `json:"steps"`
 	Feedback string         `json:"feedback,omitempty"`
 	Guidance string         `json:"guidance,omitempty"`
@@ -63,12 +63,13 @@ type queuedChange struct {
 }
 
 type changeQueue struct {
-	home    string
-	j       *journal
-	base    changePlan
-	handle  requestHandler
-	inspect func(changeSpec, time.Time) (inspectedChange, error)
-	restore func(restoration, time.Time) (inspectedChange, error)
+	home              string
+	j                 *journal
+	base              changePlan
+	handle            requestHandler
+	inspect           func(changeSpec, time.Time) (inspectedChange, error)
+	restore           func(restoration, time.Time) (inspectedChange, error)
+	timeout, interval time.Duration
 	// The broker serializes agent submissions. A separate worker consumes
 	// human decisions so that approval and execution don't block reads.
 	mu      sync.Mutex
@@ -102,7 +103,7 @@ func (q *changeQueue) existing(key string) (string, error) {
 	n := 0
 	for _, e := range q.entries {
 		state := e.receipt.State
-		if e.key == key && !slices.Contains([]string{"expired", "stale", "revise", "failed"}, state) {
+		if e.key == key && !slices.Contains([]string{"stale", "revise", "failed"}, state) {
 			return e.plan.ID, nil
 		}
 		if state == "pending" || state == "approved" || state == "rolling_back" {
@@ -129,8 +130,7 @@ func (q *changeQueue) propose(ctx context.Context, specs []changeSpec) ([]byte, 
 	p.ID = "cs-" + strings.ToLower(rand.Text()[:16])
 	p.Session = filepath.Base(q.j.file.Name())
 	p.Created = time.Now().UTC()
-	p.Expires = p.Created.Add(changeLifetime)
-	r := changeReceipt{ID: p.ID, Expires: p.Expires, State: "pending"}
+	r := changeReceipt{ID: p.ID, State: "pending"}
 	for i, s := range specs {
 		if ctx.Err() != nil || time.Since(p.Created) > 2*time.Minute {
 			return nil, unavailable
@@ -142,7 +142,7 @@ func (q *changeQueue) propose(ctx context.Context, specs []changeSpec) ([]byte, 
 		p.Steps = append(p.Steps, x.preview)
 		r.Results = append(r.Results, changeResult{Target: s.target(), State: "waiting"})
 	}
-	if ctx.Err() != nil || !p.valid() || !time.Now().Before(p.Expires) {
+	if ctx.Err() != nil || !p.valid() {
 		return nil, errChangeState
 	}
 	e := &queuedChange{plan: p, key: key, digest: changeDigest(p), receipt: r}
@@ -176,7 +176,7 @@ func (q *changeQueue) audit(e *queuedChange, index int, state string) error {
 		a.Step = index + 1
 		a.Target = s.target()
 		a.Action = s.action()
-		if state == "applied" {
+		if state == "verifying" || state == "applied" {
 			a.Accepted = e.accepted[index]
 		}
 	}
@@ -195,7 +195,7 @@ func (q *changeQueue) update(e *queuedChange, index int, state string) error {
 		return err
 	}
 	if err != nil {
-		if state == "applied" || state == "unconfirmed" {
+		if state == "applied" || state == "unconfirmed" || state == "verifying" || index >= 0 && e.accepted[index] != "" {
 			state = "unconfirmed"
 		} else {
 			state = "failed"
@@ -226,8 +226,8 @@ func (q *changeQueue) finish(e *queuedChange, state, feedback string) {
 	if err := q.update(e, -1, state); err != nil {
 		q.mu.Lock()
 		// If sync failed after a write, never invite a retry.
-		for _, v := range e.receipt.Results {
-			if v.State == "applied" || v.State == "unconfirmed" {
+		for i, v := range e.receipt.Results {
+			if e.accepted[i] != "" || v.State == "unconfirmed" {
 				e.receipt.State = "unconfirmed"
 			}
 		}
@@ -272,10 +272,6 @@ func (q *changeQueue) poll(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !time.Now().Before(e.plan.Expires) {
-			q.finish(e, "expired", "")
-			continue
-		}
 		path, err := grantFile(q.home, "decision", e.plan.ID)
 		if err != nil {
 			q.finish(e, "failed", "")
@@ -287,7 +283,8 @@ func (q *changeQueue) poll(ctx context.Context) {
 		var d changeDecision
 		var review changePlan
 		if err != nil || readGrant(q.home, "decision", e.plan.ID, &d) != nil || d.ID != e.plan.ID || d.Digest != e.digest ||
-			readGrant(q.home, "change", e.plan.ID, &review) != nil || changeDigest(review) != e.digest || !d.valid() {
+			readGrant(q.home, "change", e.plan.ID, &review) != nil || changeDigest(review) != e.digest || !d.valid() ||
+			d.Choice == "approve" && d.ConfirmedZero != e.plan.requiresZero() {
 			q.finish(e, "failed", "")
 			continue
 		}
@@ -305,10 +302,19 @@ func (q *changeQueue) poll(ctx context.Context) {
 func (q *changeQueue) recheck(e *queuedChange, index int) (inspectedChange, error) {
 	want := e.plan.Steps[index]
 	actual, err := q.inspect(want.Spec, e.plan.Created)
-	if err != nil && !errors.Is(err, errNoEffect) && !errors.Is(err, errRoleChanged) {
+	if err != nil {
+		// The same operation already passed inspection. A changed family,
+		// image repository or login is drift. An unreadable target is not
+		// evidence that any of those preconditions changed.
+		if errors.Is(err, errNoEffect) || errors.Is(err, errRoleChanged) || errors.Is(err, errKubeChanged) || requestCode(err) == "scope" {
+			return inspectedChange{}, errDrift
+		}
 		return inspectedChange{}, err
 	}
-	if err != nil || actual.apply == nil || changeDigest(actual.preview) != changeDigest(want) {
+	if !actual.executable() {
+		return inspectedChange{}, errChangeState
+	}
+	if changeDigest(actual.preview) != changeDigest(want) {
 		return inspectedChange{}, errDrift
 	}
 	return actual, nil
@@ -324,7 +330,7 @@ func (q *changeQueue) apply(ctx context.Context, e *queuedChange) {
 	}
 	stop := func(i int, reason string) {
 		if i > 0 {
-			if (reason == "stale" || reason == "denied") && e.plan.AutoRollback && ctx.Err() == nil && time.Now().Before(e.plan.Expires) {
+			if (reason == "stale" || reason == "denied") && e.plan.AutoRollback && ctx.Err() == nil {
 				reason = q.rollback(ctx, e, e.plan.Created, nil)
 			} else {
 				reason = "partial"
@@ -335,10 +341,6 @@ func (q *changeQueue) apply(ctx context.Context, e *queuedChange) {
 	for i := range e.plan.Steps {
 		if ctx.Err() != nil {
 			stop(0, "cancelled")
-			return
-		}
-		if !time.Now().Before(e.plan.Expires) {
-			stop(0, "expired")
 			return
 		}
 		if _, err := q.recheck(e, i); err != nil {
@@ -370,10 +372,6 @@ func (q *changeQueue) apply(ctx context.Context, e *queuedChange) {
 			stop(i, "cancelled")
 			return
 		}
-		if !time.Now().Before(e.plan.Expires) {
-			stop(i, "expired")
-			return
-		}
 		if q.update(e, i, "applying") != nil {
 			stop(i, "failed")
 			return
@@ -399,8 +397,23 @@ func (q *changeQueue) apply(ctx context.Context, e *queuedChange) {
 			stop(i, "unconfirmed")
 			return
 		}
-		if step.accepted != nil {
-			e.accepted[i] = step.accepted()
+		e.accepted[i] = step.accepted()
+		if !kubeDigest.MatchString(e.accepted[i]) {
+			q.update(e, i, "unconfirmed")
+			stop(i, "unconfirmed")
+			return
+		}
+		if q.update(e, i, "verifying") != nil {
+			q.finish(e, "unconfirmed", "")
+			return
+		}
+		if result := q.verify(ctx, step); result != ready {
+			if q.update(e, i, string(result)) == nil && result == rolloutFailed && e.plan.AutoRollback && ctx.Err() == nil {
+				q.finish(e, q.rollback(ctx, e, e.plan.Created, nil), "")
+			} else {
+				q.finish(e, "unconfirmed", "")
+			}
+			return
 		}
 		if q.update(e, i, "applied") != nil {
 			stop(i, "unconfirmed")

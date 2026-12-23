@@ -275,5 +275,10 @@ func TestNativeChangeECS(t *testing.T) {
 		if i == 0 && err != nil || i == 1 && !errors.Is(err, errUnconfirmed) || i == 2 && !errors.Is(err, errWriteRejected) || updates.Load() != int32(i+1) {
 			t.Fatal(line, err, updates.Load())
 		}
+		if i == 0 {
+			if got := x.observe(ctx); got != ready {
+				t.Fatal("AWS CLI readback", got)
+			}
+		}
 	}
 }

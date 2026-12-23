@@ -29,10 +29,11 @@ The [change session](README.md#approved-change-sets-on-macos) supports
 asynchronous approval for Kubernetes Deployments and ECS services together.
 Local tests use the AWS CLI and kubectl against loopback servers with
 synthetic data, and the three native sandbox profiles. They cover direct write
-denials, review isolation, drift, replay, partial execution, automatic
-restoration and manual rollback after a lost response. Next, check
-operator comprehension and rollout verification on disposable infrastructure
-with explicit authorization. Live writes and production IAM remain unverified.
+denials, review isolation, scale-to-zero confirmation, drift, replay,
+readiness checks, failed rollout recovery and manual rollback after a lost
+response. Next, check operator comprehension and provider behavior on
+disposable infrastructure with explicit authorization. Live writes and
+production IAM remain unverified.
 
 ## Observer work
 

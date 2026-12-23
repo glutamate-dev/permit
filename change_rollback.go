@@ -12,7 +12,8 @@ import (
 
 func rollbackState(state string) bool {
 	switch state {
-	case "rolling_back", "rolled_back", "count_restored", "irreversible", "rollback_blocked", "rollback_denied", "rollback_unconfirmed":
+	case "rolling_back", "rolled_back", "count_restored", "irreversible", "rollback_blocked", "rollback_denied", "rollback_unconfirmed",
+		"checking_restore", "restore_failed", "restore_drift", "restore_unknown", "restore_timeout":
 		return true
 	}
 	return false
@@ -52,18 +53,15 @@ func (x changePreview) recoveryText() string {
 }
 
 func (p changePlan) renderRecovery(out *strings.Builder) {
-	if len(p.Steps) > 1 {
-		fmt.Fprintln(out, "\nAutomatic rollback included in this approval")
-		fmt.Fprintln(out, "On a rejected write or stale target, restore earlier confirmed changes in reverse order.")
-		for i := len(p.Steps) - 2; i >= 0; i-- {
-			x := p.Steps[i]
-			fmt.Fprintf(out, "   #%d %s · %s\n", i+1, x.Spec.target(), x.recoveryText())
-		}
-		fmt.Fprintln(out, "Skip unsafe restores. Stop all writes on a timeout or unknown outcome.")
-	} else {
-		fmt.Fprintln(out, "\nSingle target. There are no earlier writes to restore automatically.")
+	fmt.Fprintln(out, "\nAutomatic rollback included in this approval")
+	fmt.Fprintln(out, "A rejected write or stale target triggers recovery of earlier verified changes.")
+	fmt.Fprintln(out, "If a provider reports a failed rollout, recheck it and include it first in recovery.")
+	for i := len(p.Steps) - 1; i >= 0; i-- {
+		x := p.Steps[i]
+		fmt.Fprintf(out, "   #%d %s · %s\n", i+1, x.Spec.target(), x.recoveryText())
 	}
-	fmt.Fprintln(out, "No rollback on later health failures. Restarts and external effects cannot be undone.")
+	fmt.Fprintln(out, "Restore only matching targets in reverse order. Stop all writes on a timeout or unknown outcome.")
+	fmt.Fprintln(out, "Restarts and external effects cannot be undone. Check application health separately.")
 	fmt.Fprintf(out, "For manual review use permit changes rollback %s. Private recovery data is retained with history for up to 30 days.\n", p.ID)
 }
 
@@ -76,7 +74,7 @@ func (e *queuedChange) candidate(i int, manual bool) bool {
 	if r.Rollback == "rolled_back" || r.Rollback == "count_restored" {
 		return false
 	}
-	return r.State == "applied" || manual && (r.State == "unconfirmed" || r.State == "applying")
+	return r.State == "applied" || r.State == "rollout_failed" || manual && slices.Contains([]string{"applying", "unconfirmed", "verifying", "verify_unknown", "verify_drift", "verify_timeout"}, r.State)
 }
 
 func (e *queuedChange) guard(i int) restoration {
@@ -98,10 +96,11 @@ func (q *changeQueue) rollback(ctx context.Context, e *queuedChange, created tim
 			}
 			continue
 		}
-		if ctx.Err() != nil || !time.Now().Before(created.Add(changeLifetime)) {
+		if ctx.Err() != nil {
 			return "partial"
 		}
 		r := e.guard(i)
+		r.requireFailure = !manual && e.receipt.Results[i].State == "rollout_failed"
 		if _, ok := r.original.inverse(); !ok {
 			if q.update(e, i, "irreversible") != nil {
 				return "partial"
@@ -117,14 +116,17 @@ func (q *changeQueue) rollback(ctx context.Context, e *queuedChange, created tim
 			continue
 		}
 		step, err := q.restore(r, created)
-		if err != nil || step.apply == nil || manual && changeDigest(step.preview) != reviewed[i] {
+		if err != nil || !step.executable() || manual && changeDigest(step.preview) != reviewed[i] {
 			if q.update(e, i, "rollback_blocked") != nil {
+				return "partial"
+			}
+			if r.requireFailure {
 				return "partial"
 			}
 			outcome = "partial"
 			continue
 		}
-		if ctx.Err() != nil || !time.Now().Before(created.Add(changeLifetime)) || q.update(e, i, "rolling_back") != nil {
+		if ctx.Err() != nil || q.update(e, i, "rolling_back") != nil {
 			return "partial"
 		}
 		err = step.apply()
@@ -136,10 +138,19 @@ func (q *changeQueue) rollback(ctx context.Context, e *queuedChange, created tim
 			state = "rollback_denied"
 		case err != nil:
 			state = "rollback_unconfirmed"
-		case r.original.Spec.Restart:
-			state = "count_restored"
+		default:
+			if q.update(e, i, "checking_restore") != nil {
+				return "partial"
+			}
+			if result := q.verify(ctx, step); result != ready {
+				q.update(e, i, recoveryCheckState(result))
+				return "partial"
+			}
+			if r.original.Spec.Restart {
+				state = "count_restored"
+			}
 		}
-		if q.update(e, i, state) != nil || state == "rollback_unconfirmed" {
+		if q.update(e, i, state) != nil || state == "rollback_unconfirmed" || r.requireFailure && state == "rollback_blocked" {
 			return "partial"
 		}
 		if state != "rolled_back" {

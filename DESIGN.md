@@ -80,14 +80,20 @@ configurable retention and independent evidence remain open.
 scale, restart and version proposals for Kubernetes Deployments and ECS
 services. One operator decision covers the ordered set across providers.
 The host holds an immutable plan in memory and publishes a private preview.
-It accepts a matching decision only while that session is alive. Before
-each dispatch it verifies the target and records the intended operation.
-Kubernetes tests identity and version in the patch. ECS can race between
-inspection and update. Track API acceptance separately from rollout health.
-The original review includes conditional restoration of confirmed changes
-in reverse order after a rejected write or stale target. Uncertain replies
-stop all writes. Manual recovery requires a fresh host review of the live
-targets and the original plan retained alongside the session history.
+It accepts a matching decision only while that session is alive. Scaling
+to zero requires a separate typed confirmation per target, including any
+return to zero in the recovery plan. The broker verifies identity, version
+and scale across the set and again before each dispatch. This allows repairs
+to degraded workloads. Kubernetes tests identity and resource version in
+the patch. ECS can race between inspection and update.
+
+The broker records acceptance, then reads back the exact change and waits
+for provider readiness after each forward or recovery write. A rejection
+or stale target triggers conditional restoration in reverse order. A
+confirmed rollout failure can also restore the failed target itself.
+Uncertain replies, conflicting observations and verification timeouts stop
+the set. Manual recovery requires a fresh host review of live targets and
+the original plan retained alongside the session history.
 
 The current Docker experiment still uses projected data. It cannot establish
 which records the agent consumed. The offline observer reads selected JSONL
