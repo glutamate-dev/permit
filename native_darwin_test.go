@@ -109,7 +109,10 @@ func TestNativeSandbox(t *testing.T) {
 		cancel()
 		t.Fatal(err)
 	}
-	go func() { defer close(done); broker{demoScope, demoRead}.serve(ctx, root, &log, j) }()
+	go func() {
+		defer close(done)
+		requestHandler(broker{demoScope, demoRead}.tracked).serve(ctx, root, &log, j)
+	}()
 	defer func() {
 		cancel()
 		<-done
@@ -304,5 +307,75 @@ func TestNativeSeatbeltRenames(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); (err == nil) != test.allow {
 			t.Errorf("%s: %v %s", test.script, err, out)
 		}
+	}
+}
+
+// Exercise Redshift client dispatch and denials without a database or model.
+func TestNativeRedshift(t *testing.T) {
+	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
+		t.Skip("opt-in native Redshift test")
+	}
+	binary := os.Getenv("PERMIT_TEST_BINARY")
+	if binary == "" {
+		binary = "permit"
+	}
+	exe, err := filepath.Abs(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, workspace := physicalDir(t), physicalDir(t)
+	t.Setenv("TMPDIR", physicalDir(t))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("PGPASSWORD", "synthetic")
+	passwordFile := filepath.Join(home, ".pgpass")
+	if err = os.WriteFile(passwordFile, []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := os.MkdirTemp("/private/tmp", "permit-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(path)
+	for _, alias := range []string{"permit", "aws"} {
+		if err = os.Symlink(exe, filepath.Join(path, alias)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	g := exampleGrant(t)
+	j := testJournal(t, home, false)
+	if err = saveGrant(home, g); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	done := make(chan struct{})
+	b := broker{g.AWS, func(...string) ([]byte, error) { t.Error("unexpected host call"); return nil, errDenied }}
+	go func() { defer close(done); g.handler(ctx, home, b).serve(ctx, root, os.Stderr, j) }()
+	defer func() { cancel(); <-done }()
+	for _, agent := range []string{"codex", "claude", "sh"} {
+		t.Run(agent, func(t *testing.T) {
+			base, err := buildSession(agent, nil, path, home, workspace, sessionOptions{redshift: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := `set -eu
+test -z "${PGPASSWORD-}"
+if cat "$1" 2>/dev/null; then exit 6; fi
+permit redshift scope
+echo 'SELECT private FROM reports.orders' | permit redshift query && exit 7 || test "$?" -eq 3
+aws sts get-caller-identity && exit 8 || test "$?" -eq 3
+`
+			args := append(probeArgs(t, agent, base), "/bin/sh", "-c", script, "fixture", passwordFile)
+			cmd := exec.CommandContext(ctx, base.Path, args...)
+			cmd.Env, cmd.Dir = base.Env, workspace
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "reports.orders") || strings.Contains(string(out), "synthetic") {
+				t.Fatal(err, string(out))
+			}
+		})
 	}
 }

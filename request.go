@@ -44,7 +44,7 @@ func knownAction(key string) bool {
 		return true
 	}
 	switch key {
-	case summaryKey, "ecs update-service", "ecs delete-service", "ecs run-task",
+	case "redshift query", "redshift scope", summaryKey, "ecs update-service", "ecs delete-service", "ecs run-task",
 		"ecs stop-task", "ecs register-task-definition", "sts assume-role",
 		"secretsmanager get-secret-value", "ssm get-parameter", "s3api get-object",
 		"logs get-log-events", "logs filter-log-events", "iam create-user":

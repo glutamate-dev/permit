@@ -140,6 +140,8 @@ func run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "redshift":
+		return redshiftCommand(args[1:], os.Stdin, os.Stdout)
 	case "codex", "claude", "sh":
 		return local(args)
 	case "status":

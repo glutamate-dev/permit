@@ -19,12 +19,13 @@ import (
 	"golang.org/x/term"
 )
 
-const consoleUsage = `Permit  ·  AWS metadata for coding agents
+const consoleUsage = `Permit  ·  AWS metadata and Redshift analytics for coding agents
 
   permit                       Open the console in a terminal
   permit console [--demo]      Browse reads, launch agents and review activity
   permit setup                 Reuse a saved AWS scope or configure a new one
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
+  permit redshift help         Delegate bounded analytics on a provisioned cluster
   permit doctor [--demo]       Check tools, scope, identity and denial rules
   permit status [--since 24h] [--demo] [--events] [--json]
                                Summarize recent local broker sessions

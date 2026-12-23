@@ -132,7 +132,7 @@ func TestSessionTransport(t *testing.T) {
 	defer cancel()
 	b := broker{testScope, demoRead}
 	done := make(chan struct{})
-	go func() { defer close(done); b.serve(ctx, dir, &log, nil) }()
+	go func() { defer close(done); requestHandler(b.tracked).serve(ctx, dir, &log, nil) }()
 	var wg sync.WaitGroup
 	for _, line := range []string{"sts get-caller-identity", "ecs list-clusters", "ecs list-services --cluster demo", "ecs describe-services --cluster demo --services api", "secret operation"} {
 		wg.Add(1)
@@ -179,7 +179,7 @@ func TestMalformedAndStaleRequests(t *testing.T) {
 		if err = os.WriteFile(file, input, 0600); err != nil {
 			t.Fatal(err)
 		}
-		b.process(dir, name, io.Discard, nil)
+		requestHandler(b.tracked).process(dir, name, io.Discard, nil)
 		data, err := os.ReadFile(file + ".reply")
 		if err != nil || !strings.Contains(string(data), "expired") {
 			t.Fatal(err, string(data))

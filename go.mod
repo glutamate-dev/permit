@@ -5,6 +5,7 @@ go 1.24
 require (
 	github.com/gdamore/tcell/v2 v2.8.1
 	github.com/jmespath/go-jmespath v0.4.0
+	github.com/lib/pq v1.12.3
 	github.com/mattn/go-runewidth v0.0.16
 	golang.org/x/term v0.28.0
 )

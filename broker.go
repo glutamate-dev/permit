@@ -165,7 +165,10 @@ type reply struct {
 var requestName = regexp.MustCompile(`^request-[0-9]+\.json$`)
 var unavailable = errors.New("Permit session unavailable. Start a fresh permit local session")
 
-func (b broker) serve(ctx context.Context, dir *os.Root, log io.Writer, j *journal) {
+// The host chooses one handler at launch. No request can switch providers.
+type requestHandler func([]string, *journal) ([]byte, error)
+
+func (handle requestHandler) serve(ctx context.Context, dir *os.Root, log io.Writer, j *journal) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -184,14 +187,14 @@ func (b broker) serve(ctx context.Context, dir *os.Root, log io.Writer, j *journ
 					return
 				}
 				if e.Type().IsRegular() && requestName.MatchString(e.Name()) {
-					b.process(dir, e.Name(), log, j)
+					handle.process(dir, e.Name(), log, j)
 				}
 			}
 		}
 	}
 }
 
-func (b broker) process(dir *os.Root, name string, log io.Writer, j *journal) {
+func (handle requestHandler) process(dir *os.Root, name string, log io.Writer, j *journal) {
 	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return
@@ -204,7 +207,7 @@ func (b broker) process(dir *os.Root, name string, log io.Writer, j *journal) {
 	var req request
 	res := reply{Error: "invalid or expired Permit request"}
 	if err == nil && len(raw) <= 8192 && json.Unmarshal(raw, &req) == nil && time.Since(req.Sent) >= 0 && time.Since(req.Sent) < 45*time.Second {
-		data, err := b.tracked(req.Args, j)
+		data, err := handle(req.Args, j)
 		if err != nil {
 			res.Error = err.Error()
 			errors.As(err, &res.Problem)
@@ -242,6 +245,13 @@ func client(dir string, args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return sendRequest(dir, cmd, format, w)
+}
+
+func sendRequest(dir string, cmd []string, format presentation, w io.Writer) error {
+	if !filepath.IsAbs(dir) {
+		return unavailable
+	}
 	data, err := json.Marshal(request{cmd, time.Now()})
 	if err != nil || len(data) > 8192 {
 		return errDenied
@@ -259,7 +269,13 @@ func client(dir string, args []string, w io.Writer) error {
 	}
 	defer os.Remove(path)
 	defer os.Remove(path + ".reply")
-	deadline := time.Now().Add(90 * time.Second)
+	timeout := 90 * time.Second
+	if len(cmd) == 3 && cmd[0] == "redshift" && cmd[1] == "query" {
+		// Allow for queueing (45s), four AWS calls (20s each) and
+		// the bounded database session (40s) before discarding a reply.
+		timeout = 3 * time.Minute
+	}
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		time.Sleep(75 * time.Millisecond)
 		raw, err := os.ReadFile(path + ".reply")
@@ -380,6 +396,9 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 	cluster, offline := "*", false
 	hasScope := dir != "" && os.Getenv("PERMIT_SESSION") == dir
 	if hasScope {
+		if os.Getenv("PERMIT_MODE") == "redshift" {
+			return policyError("Redshift only. Run permit redshift help")
+		}
 		cluster = os.Getenv("PERMIT_ECS_CLUSTER")
 		if cluster != "" && cluster != "*" && !simpleID.MatchString(cluster) {
 			return errDenied

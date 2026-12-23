@@ -6,8 +6,11 @@ each request, checks identity, runs the AWS CLI and returns selected metadata.
 The agent gets no AWS keys from Permit. No tool server, shell startup edits,
 repository hooks or persistent agent configuration are required.
 
+For ad hoc SQL, [delegate Redshift analytics](#redshift-analytics-on-macos)
+with a separate grant for selected relations and columns.
+
 **Before production use**, choose a dedicated, independently restricted AWS
-role and review the [trust boundary](#local-trust-boundary). Permit covers
+role and review the [trust boundary](#local-trust-boundary). AWS metadata sessions cover
 a specific catalog of reads in one account and region, plus global services.
 It cannot guarantee isolation from other credentials or privileged tools.
 
@@ -316,7 +319,7 @@ other tools changed infrastructure.
 Each private session file contains timestamps, launcher, a safe directory
 basename, account suffix, region, demo flag, recognized operation names,
 decisions, outcomes and counts. Unknown actions are labeled `unknown`.
-Permit stores no prompts, command arguments, response values or credentials.
+Permit history excludes prompts, command arguments, response values and credentials.
 It syncs the decision before executing a broker read and the outcome before
 returning data. Recording failures stop protected reads. A pending read
 without a recorded outcome after interruption is marked `unconfirmed`.
@@ -386,6 +389,113 @@ start a hosted conversation or call AWS.
 
 See the [design](DESIGN.md), [roadmap](ROADMAP.md), [local observer](#inspect-a-session-locally)
 and the separate [container experiment](#container-experiment).
+
+## Redshift analytics on macOS
+
+Use a named grant for ad hoc queries on a **provisioned Redshift cluster**.
+The host connects directly with temporary IAM database credentials. You
+need AWS CLI v2 and network access from the Mac to the cluster, including
+any necessary VPN. The agent needs neither a database password nor psql.
+
+### Save once and use from any checkout
+
+From a checkout with the intended [AWS profile and pinned role](#configure-a-new-scope),
+review `permit local --show`. Replace the example names below. Only approve
+relations and columns whose contents may be shared with the agent and its
+model provider.
+
+```sh
+permit redshift save sales --cluster warehouse --database analytics \
+  --view reports.orders=ordered_at,country,amount
+permit redshift show sales
+permit redshift run sales sh
+```
+
+Inside that shell, try a query and exit.
+
+```sh
+permit redshift scope
+permit redshift query <<'SQL'
+SELECT date_trunc('month', ordered_at) AS month, country, sum(amount) AS revenue
+FROM reports.orders
+WHERE ordered_at >= '2026-01-01'
+GROUP BY month, country
+ORDER BY revenue DESC
+LIMIT 20
+SQL
+exit
+```
+
+Back on the host, start the agent with the same grant.
+
+```sh
+permit redshift run sales codex
+# or
+permit redshift run sales claude
+```
+
+The session broker accepts only `redshift scope` and `redshift query` requests.
+Ordinary AWS sessions have no Redshift SQL access. Run `permit redshift list`
+to find grants and `permit status --events` to review broker activity.
+A grant snapshots the AWS profile name, account, role ID and region independently
+of later checkout edits. It also pins the cluster namespace, database, optional
+database user, relations and columns. No passwords are saved in the grant.
+It lives in the same private Permit directory as checkout settings.
+
+Use `permit redshift revoke sales` on the host to block subsequent requests,
+including in running sessions. Already authorized queries may finish. Revoking
+a grant cannot recall returned data or change AWS or database privileges.
+To change a grant, revoke it and save a new one. Restart the agent to use it.
+
+### Choosing access
+
+- The AWS profile needs `redshift:DescribeClusters` and
+  [GetClusterCredentialsWithIAM](https://docs.aws.amazon.com/redshift/latest/APIReference/API_GetClusterCredentialsWithIAM.html)
+  for IAM-mapped users. If you already specify a database user when requesting
+  temporary credentials, add `--db-user analyst` to `save`. That selects
+  [GetClusterCredentials](https://docs.aws.amazon.com/redshift/latest/APIReference/API_GetClusterCredentials.html)
+  with user creation disabled. The AWS metadata policy template omits these
+  credential actions. No IAM or database permissions are changed by Permit.
+- Saving verifies STS and cluster identity. The first query tests database
+  connectivity and SQL permissions. Each query rechecks the grant, AWS identity
+  and cluster, requests a 15-minute login and opens a fresh TLS connection with
+  hostname verification. Standard commercial AWS regional cluster endpoints
+  are supported. Serverless, custom endpoints and the Data API are outside
+  this implementation.
+- Repeat `--view schema.name=column,other` for up to 16 relations. Use simple
+  lowercase names. Grant names start with a letter and may include digits,
+  underscores and hyphens. The broker matches relation names. It cannot verify
+  that an object is a view or that its definition stayed safe. Prefer curated
+  views with independently limited database permissions. Any approved column
+  can be read directly. Enforce row restrictions and masking in Redshift.
+  Review view definitions, functions and external data sources before granting access.
+
+### Supported queries and limits
+
+The host parses a restricted SELECT grammar and constructs a new statement.
+Select up to 32 named columns or expressions from one approved `schema.view`.
+Use DISTINCT, AS, count(*), count, min, max, sum, avg and date_trunc with
+hour, day, week, month, quarter or year. WHERE supports AND, IS [NOT] NULL
+and comparisons with positive numbers, zero, booleans and simple single-quoted
+ASCII strings. GROUP BY and ORDER BY accept output names or positions.
+Joins, subqueries, comments, arbitrary functions, SELECT *, writes and multiple
+statements are denied. SQL input is limited to 4 KiB and 512 tokens.
+
+Results contain column names and rows of strings or JSON null. An explicit
+LIMIT must be 1–100. Without it, Permit fetches at most 101 rows and flags
+an omitted row with `_permitTruncated`. Results over 256 KiB are rejected.
+Queries run in a [read-only transaction](https://docs.aws.amazon.com/redshift/latest/dg/r_BEGIN.html)
+with a [30-second statement timeout](https://docs.aws.amazon.com/redshift/latest/dg/r_statement_timeout.html).
+Row and time limits do not bound total cost, scanned data or cumulative
+disclosure across queries. Use warehouse-side controls as well.
+
+The [local trust boundary](#local-trust-boundary) applies. Redshift sessions
+also strip common PostgreSQL and database environment variables and protect
+`~/.pgpass`, `~/.pg_service.conf` and `~/.postgresql`. Check for alternate
+credentials, workspace secrets and other integrations. SQL and rows pass
+through temporary session files. Permit activity records exclude both.
+Shell history, AWS CLI history, database logs and agent transcripts may
+retain sensitive data. Disable CLI history and protocol debugging before use.
 
 ## Inspect a session locally
 
