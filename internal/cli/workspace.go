@@ -34,6 +34,10 @@ func workspaceCommand(args []string, w io.Writer) error {
 		}
 		return settings.PrintScan(w, hints, len(args) == 2)
 	}
+	project := command == "setup" && slices.Equal(args, []string{"--project"})
+	if project {
+		args = nil
+	}
 	if command == "inspect" && (len(args) < 2 || aws.OperationIndex(args) < 0) || command != "inspect" && len(args) != 0 {
 		return errors.New(ConsoleUsage)
 	}
@@ -46,23 +50,42 @@ func workspaceCommand(args []string, w io.Writer) error {
 		return err
 	}
 	var s aws.Scope
-	if command == "setup" {
+	if command == "setup" && !project {
 		s, err = settings.Checkout(home, cwd, nil)
-		if errors.Is(err, settings.ErrChanged) {
-			// This is an explicit setup action for the current directory.
-			// A stale scope never reaches a launch or a read.
-			scope, review, err := settings.ReviewCheckout(home, cwd)
-			if err != nil {
-				return err
-			}
-			ui := console.New(home, cwd, scope, true)
-			ui.ShowDiff(review)
-			return ui.Run()
-		}
-	} else {
+		project = errors.Is(err, settings.ErrProjectSetup)
+	} else if command != "setup" {
 		s, err = settings.LaunchScope(home, cwd)
 	}
-	if err != nil && !(ui && errors.Is(err, settings.ErrNoSettings)) {
+	if project {
+		p, err := settings.ReadProject(cwd)
+		if err != nil {
+			return err
+		}
+		s, review, err := settings.ProjectReview(home, cwd, p)
+		if err != nil && !errors.Is(err, settings.ErrNoSettings) {
+			return err
+		}
+		return console.NewProject(home, cwd, s, p, review).Run()
+	}
+	if command == "setup" && errors.Is(err, settings.ErrChanged) {
+		// This is an explicit setup action for the current directory.
+		// A stale scope never reaches a launch or a read.
+		scope, review, err := settings.ReviewCheckout(home, cwd)
+		if err != nil {
+			return err
+		}
+		ui := console.New(home, cwd, scope, true)
+		ui.ShowDiff(review)
+		return ui.Run()
+	}
+	if ui && errors.Is(err, settings.ErrNoSettings) {
+		form, err := console.FirstSetup(home, cwd, command == "setup")
+		if err != nil {
+			return err
+		}
+		return form.Run()
+	}
+	if err != nil {
 		return err
 	}
 	switch command {

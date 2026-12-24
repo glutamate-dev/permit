@@ -203,3 +203,74 @@ func TestIAMFollowsEffectivePresetAndExclusions(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 }
+
+func TestRulesProject(t *testing.T) {
+	t.Setenv("PERMIT_SESSION", "")
+	t.Setenv("PATH", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	const data = `{"version":1,"preset":"ecs-diagnostics","cluster":"staging","deny":["aws.ecs.list-services"]}`
+	if err := os.WriteFile(settings.ProjectFile, []byte(data), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Rules([]string{"--project", "--json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var snap policy.Snapshot
+	if err := json.Unmarshal(out.Bytes(), &snap); err != nil || !snap.Valid() || snap.Scope.Source != "hypothetical" || snap.Scope.Cluster != "staging" {
+		t.Fatal(err, snap.Scope)
+	}
+	if _, ok := snap.Lookup("aws.ecs.service-status"); ok {
+		t.Fatal("disabled dependency ignored")
+	}
+	for _, bad := range []string{"--preset aws-metadata", "--cluster other", "--deny aws.ecs.list-tasks", "--grant x git", "changes"} {
+		if err := Rules(strings.Fields("--project "+bad), io.Discard); policy.Code(err) != "usage" {
+			t.Fatal(bad, err)
+		}
+	}
+	home := t.TempDir()
+	s := testfixture.Scope
+	s.Cluster = "*"
+	s.Preset = aws.Metadata
+	s.Deny = ""
+	if err := os.WriteFile(settings.ProjectFile, []byte(`{"version":1,"preset":"aws-metadata","cluster":"*"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.SaveProject(home, root, s, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings.ProjectFile, []byte(data), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := hostRules(home, root, selector{}, "", false, false, &out); err != nil || !strings.Contains(out.String(), "Disabled · aws.ecs.list-services") || strings.Contains(out.String(), "aws.iam.list-roles") {
+		t.Fatal(err, out.String())
+	}
+	out.Reset()
+	if err := explainCheckout(home, root, []string{"ecs", "list-services", "--cluster", "staging"}, &out, false); policy.Code(err) != "scope" {
+		t.Fatal(err, out.String())
+	}
+	out.Reset()
+	if err := projectDiff(home, root, &out, true); err != nil || !strings.Contains(out.String(), `"requiresApproval":false`) || !strings.Contains(out.String(), `"changed":true`) {
+		t.Fatal(err, out.String())
+	}
+	narrow, err := settings.LaunchScope(home, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.SaveProject(home, root, narrow, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings.ProjectFile, []byte(strings.Replace(data, "staging", "prod", 1)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := projectDiff(home, root, &out, false); err != nil || !strings.Contains(out.String(), "approval required") || !strings.Contains(out.String(), "+ Scope · checkout") {
+		t.Fatal(err, out.String())
+	}
+	t.Setenv("PERMIT_SESSION", t.TempDir())
+	if err := Rules([]string{"--project"}, io.Discard); policy.Code(err) != "policy" {
+		t.Fatal(err)
+	}
+}

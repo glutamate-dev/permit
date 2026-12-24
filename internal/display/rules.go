@@ -79,33 +79,44 @@ func Rules(s policy.Snapshot) string {
 }
 
 func Diff(accepted, current policy.Snapshot) string {
-	differences := policy.Diff(accepted, current)
 	var out strings.Builder
 	fmt.Fprintln(&out, "Rules changed · protected execution paused until explicitly saved again")
 	fmt.Fprintf(&out, "Accepted · %s\nInstalled · %s\n", accepted.Digest(), current.Digest())
+	writeDifferences(&out, accepted, current)
+	return out.String()
+}
+
+func ProjectDiff(accepted, current policy.Snapshot) string {
+	var out strings.Builder
+	fmt.Fprintln(&out, "Proposed .permit.json changes · host approval unchanged")
+	fmt.Fprintf(&out, "Accepted · %s\nProposed · %s\n", accepted.Digest(), current.Digest())
+	writeDifferences(&out, accepted, current)
+	return out.String()
+}
+
+func writeDifferences(out io.Writer, accepted, current policy.Snapshot) {
 	if accepted.Scope != current.Scope {
-		fmt.Fprint(&out, "- ")
-		Scope(&out, accepted.Scope)
-		fmt.Fprint(&out, "+ ")
-		Scope(&out, current.Scope)
+		fmt.Fprint(out, "- ")
+		Scope(out, accepted.Scope)
+		fmt.Fprint(out, "+ ")
+		Scope(out, current.Scope)
 	}
 	for _, id := range accepted.Excluded {
 		if !slices.Contains(current.Excluded, id) {
-			fmt.Fprintln(&out, "- Disabled ·", id)
+			fmt.Fprintln(out, "- Disabled ·", id)
 		}
 	}
 	for _, id := range current.Excluded {
 		if !slices.Contains(accepted.Excluded, id) {
-			fmt.Fprintln(&out, "+ Disabled ·", id)
+			fmt.Fprintln(out, "+ Disabled ·", id)
 		}
 	}
-	for _, change := range differences {
+	for _, change := range policy.Diff(accepted, current) {
 		if change.Before != nil {
-			printRule(&out, "- ", *change.Before)
+			printRule(out, "- ", *change.Before)
 		}
 		if change.After != nil {
-			printRule(&out, "+ ", *change.After)
+			printRule(out, "+ ", *change.After)
 		}
 	}
-	return out.String()
 }

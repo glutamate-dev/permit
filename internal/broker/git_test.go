@@ -591,3 +591,37 @@ func TestGitSessionEnvironment(t *testing.T) {
 		t.Fatal(err, cmd.Args)
 	}
 }
+
+func TestGitPushPreservesProjectRules(t *testing.T) {
+	f := newGitFixture(t, false)
+	tip := f.tip("main")
+	deny := func() {
+		t.Helper()
+		if _, err := f.client("push", "origin", "main"); policy.Code(err) != "scope" || f.tip("main") != tip {
+			t.Fatalf("published a project rule change: %v", err)
+		}
+	}
+	f.commit(".permit.json")
+	deny()
+	f.git(f.workspace, "rm", "-q", ".permit.json")
+	f.git(f.workspace, "commit", "-qm", "undo")
+	deny()
+	// An unrelated remote branch can already contain the new file.
+	f.git(f.workspace, "push", "origin", "HEAD~1:refs/heads/other")
+	f.git(f.workspace, "switch", "-q", "--detach", "HEAD~1")
+	if _, err := f.client("push", "origin", "HEAD:main"); policy.Code(err) != "scope" || f.tip("main") != tip {
+		t.Fatalf("moved branch across project rule change: %v", err)
+	}
+}
+
+func TestGitPushPreservesNestedProjectFile(t *testing.T) {
+	f := newGitFixture(t, false)
+	f.git(f.workspace, "switch", "-qc", "agent/topic")
+	if err := os.Mkdir("nested", 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.commit("nested/.PERMIT.JSON")
+	if _, err := f.client("push", "origin", "HEAD"); policy.Code(err) != "scope" || f.tip("agent/topic") != "" {
+		t.Fatal(err)
+	}
+}

@@ -13,8 +13,11 @@ how one summary becomes eight calls and one partial result.
 
 1. **Select authority on the host.** [Settings](internal/settings/approval.go)
    loads the saved scope or named grant. The launcher binds it to a session.
-   A one-off AWS scope comes from explicit operator flags. The working tree
-   and client environment supply no authority.
+   A one-off AWS scope comes from explicit operator flags.
+   A [project binding](internal/settings/project.go) lets the working tree
+   narrow a private AWS approval. [Within](internal/aws/permissions.go)
+   checks identity, preset, cluster, exclusions and enabled operations.
+   Neither the working tree nor the client environment can grant authority.
 2. **List and explain.** [Grants](internal/access/access.go) composes the
    effective rules for that mode. `rules` shows this snapshot. `explain`
    runs the request compiler with no provider calls, journal entries or
@@ -134,7 +137,15 @@ establish readiness. ECS still has a race between inspection and update.
 The development format starts in `~/Library/Application Support/Permit/v1`.
 The previous prototype is left alone. Checkouts use physical paths hashed
 into filenames. Each saved grant or checkout contains its configuration and
-accepted snapshot. The [private plan and decision files](internal/settings/review.go)
+accepted snapshot. For project-bound approvals, the approved snapshot is a ceiling.
+The ordinary checkout lookup checks installed rule drift before applying
+the file from the physical approval directory. `rules --project --diff`
+compares a proposal to that ceiling. `rules`, `explain` and the broker use the
+effective selection. The [launcher](internal/session/launch.go) reserves
+project paths and the [Git mirror](internal/broker/git_push.go) checks the
+trees independently before signing or publishing.
+
+The [private plan and decision files](internal/settings/review.go)
 serve the active review.
 The broker executes its in-memory plan. [Recovery](internal/audit/proposal.go)
 requires a currently valid plan, the matching submission and a successful

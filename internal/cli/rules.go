@@ -74,6 +74,7 @@ func (s selector) load(home, cwd, provider string) (access.Grants, error) {
 }
 
 const rulesUsage = `permit rules [--json] [--diff] [--grant NAME kubectl|mysql|redshift|git]
+permit rules [--json] --project [--diff]
 permit rules [--json] --preset ecs-diagnostics|aws-metadata [--cluster NAME] [--deny IDS]
 permit rules [--json] [--ecs CLUSTER] [--kubectl GRANT] changes
 
@@ -84,6 +85,7 @@ func Rules(args []string, w io.Writer) error {
 	f := flag.NewFlagSet("rules", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	asJSON := f.Bool("json", false, "")
+	project := f.Bool("project", false, "")
 	diff := f.Bool("diff", false, "")
 	preset := f.String("preset", "", "")
 	cluster := f.String("cluster", "", "")
@@ -114,6 +116,29 @@ func Rules(args []string, w io.Writer) error {
 		}
 		return printRules(w, snap, *asJSON)
 	}
+	if *project {
+		conflict := f.NArg() != 0
+		f.Visit(func(opt *flag.Flag) {
+			if opt.Name != "project" && opt.Name != "diff" && opt.Name != "json" {
+				conflict = true
+			}
+		})
+		if conflict {
+			return policy.UsageError(rulesUsage)
+		}
+		if !*diff {
+			p, err := settings.ReadProject(".")
+			if err != nil {
+				return err
+			}
+			return printRules(w, p.Apply(aws.Scope{}).Rules("hypothetical"), *asJSON)
+		}
+		home, cwd, err := session.LocalPaths()
+		if err != nil {
+			return err
+		}
+		return projectDiff(home, cwd, w, *asJSON)
+	}
 	if *preset != "" {
 		s, err := aws.Selection(*preset, *cluster, *deny)
 		if *diff || sel.explicit() || f.NArg() != 0 || err != nil {
@@ -136,6 +161,13 @@ func hostRules(home, cwd string, s selector, provider string, diff, asJSON bool,
 	var err error
 	switch {
 	case provider == "" && !s.explicit():
+		if !diff {
+			scope, err := settings.LaunchScope(home, cwd)
+			if err != nil {
+				return err
+			}
+			return printRules(w, scope.Rules("checkout"), asJSON)
+		}
 		_, review, err = settings.ReviewCheckout(home, cwd)
 	case provider == "changes" && !diff:
 		grants, e := s.load(home, cwd, provider)
@@ -175,14 +207,46 @@ func printRules(w io.Writer, s policy.Snapshot, asJSON bool) error {
 	return err
 }
 
+func projectDiff(home, cwd string, w io.Writer, asJSON bool) error {
+	p, err := settings.ReadProject(cwd)
+	if err != nil {
+		return err
+	}
+	_, review, err := settings.ProjectReview(home, cwd, p)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		out := diffDetails(review.Review)
+		out["requiresApproval"] = review.RequiresApproval
+		return json.NewEncoder(w).Encode(out)
+	}
+	status := "Within the approved project scope · no approval needed"
+	if review.RequiresApproval {
+		status = "Project approval required · run permit setup --project"
+	}
+	if _, err := fmt.Fprintln(w, status); err != nil {
+		return err
+	}
+	if !review.Changed() {
+		return nil
+	}
+	_, err = io.WriteString(w, display.ProjectDiff(review.Accepted, review.Current))
+	return err
+}
+
+func diffDetails(r settings.Review) map[string]any {
+	return map[string]any{
+		"changed": r.Changed(), "differences": policy.Diff(r.Accepted, r.Current),
+		"accepted": r.Accepted.Digest(), "current": r.Current.Digest(),
+		"acceptedScope": r.Accepted.Scope, "currentScope": r.Current.Scope,
+		"acceptedExclusions": r.Accepted.Excluded, "currentExclusions": r.Current.Excluded,
+	}
+}
+
 func printDiff(w io.Writer, r settings.Review, asJSON bool) error {
 	if asJSON {
-		return json.NewEncoder(w).Encode(map[string]any{
-			"changed": r.Changed(), "differences": policy.Diff(r.Accepted, r.Current),
-			"accepted": r.Accepted.Digest(), "current": r.Current.Digest(),
-			"acceptedScope": r.Accepted.Scope, "currentScope": r.Current.Scope,
-			"acceptedExclusions": r.Accepted.Excluded, "currentExclusions": r.Current.Excluded,
-		})
+		return json.NewEncoder(w).Encode(diffDetails(r))
 	}
 	if !r.Changed() {
 		_, err := fmt.Fprintln(w, "No changes to the accepted rules.")

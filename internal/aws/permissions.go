@@ -167,3 +167,28 @@ func (s Scope) PinECS(cluster string) (Scope, error) {
 	}
 	return s, nil
 }
+
+// Within reports whether a proposed AWS selection stays inside an approved
+// scope. Check pins separately because the same operation can target more
+// clusters. Keep explicit exclusions even when a preset currently hides them.
+func (s Scope) Within(approved Scope) bool {
+	if s.ValidateLocal() != nil || approved.ValidateLocal() != nil ||
+		s.Profile != approved.Profile || s.Account != approved.Account || s.RoleID != approved.RoleID || s.Region != approved.Region ||
+		s.Cluster != "" && approved.Cluster != "*" && s.Cluster != approved.Cluster ||
+		s.PresetName() != approved.PresetName() && !(s.PresetName() == Diagnostics && approved.PresetName() == Metadata) {
+		return false
+	}
+	denied := s.exclusions()
+	for _, id := range approved.exclusions() {
+		if !slices.Contains(denied, id) {
+			return false
+		}
+	}
+	allowed := approved.Reads()
+	for key := range s.Reads() {
+		if _, ok := allowed[key]; !ok {
+			return false
+		}
+	}
+	return true
+}

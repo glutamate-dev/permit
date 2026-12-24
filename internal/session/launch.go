@@ -154,7 +154,11 @@ func Build(agent string, forward []string, path, home, workspace string, options
 	if err != nil {
 		return nil, err
 	}
-	readOnly := []string{exe}
+	readOnly, err := settings.ProjectPaths(home, workspace)
+	if err != nil {
+		return nil, err
+	}
+	readOnly = append(readOnly, exe)
 	if options.Git != nil {
 		readOnly = append(readOnly, GitControls(workspace)...)
 	}

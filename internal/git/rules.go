@@ -10,7 +10,7 @@ import (
 
 func (g Grant) Rules(source string) policy.Snapshot {
 	scope := policy.Scope{Source: source, Grant: g.Name, Remote: g.Remote}
-	limits := []string{"one fast-forward branch", fmt.Sprintf("up to %d new commits", MaxCommits)}
+	limits := []string{"one fast-forward branch", fmt.Sprintf("up to %d new commits", MaxCommits), "new commits and existing branch updates must preserve .permit.json"}
 	if g.Sign {
 		limits = append(limits, "host signing required")
 	}
@@ -36,12 +36,12 @@ func (g Grant) Rules(source string) policy.Snapshot {
 			Example: "git fetch", Blocked: "git fetch --all",
 		},
 		policy.Rule{
-			Ref: policy.Builtin("git.push", 1), Action: "git push",
+			Ref: policy.Builtin("git.push", 2), Action: "git push",
 			Capability: "git.push", Effect: policy.Allow,
 			Limits: limits, Requires: slices.Clone(g.Branches),
 			Fields:  []string{"branch", "old", "new", "commits", "signed", "changed", "bundle"},
 			Names:   []string{"branch"},
-			Example: "git push " + g.Remote + " " + branch, Blocked: "git push --force",
+			Example: "git push " + g.Remote + " " + branch, Blocked: "git push --force or a commit changing .permit.json",
 		},
 	)
 }

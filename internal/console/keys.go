@@ -108,9 +108,13 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 		return
 	}
 	if c.page == setupPage {
+		fields := 4
+		if c.project != nil {
+			fields = 3
+		}
 		switch key {
 		case tcell.KeyEscape:
-			if c.Scope.Profile == "" {
+			if c.Scope.Profile == "" && c.project == nil {
 				c.saved = settings.SavedScopes(c.home)
 				if len(c.saved) > 0 {
 					c.page, c.pos = reuse, 0
@@ -123,6 +127,9 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 				c.page = browse
 			}
 		case tcell.KeyCtrlR:
+			if c.project != nil {
+				return
+			}
 			if c.proposed().PresetName() == aws.Diagnostics {
 				c.draftPreset = aws.Metadata
 			} else {
@@ -147,14 +154,14 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 				return
 			}
 			if key == tcell.KeyTab || key == tcell.KeyDown {
-				c.focus((c.field + 1) % 4)
+				c.focus((c.field + 1) % fields)
 				return
 			}
 			if key == tcell.KeyBacktab || key == tcell.KeyUp {
-				c.focus((c.field + 3) % 4)
+				c.focus((c.field + fields - 1) % fields)
 				return
 			}
-			if c.field < 3 {
+			if c.field < fields-1 {
 				c.focus(c.field + 1)
 				return
 			}
@@ -268,6 +275,10 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 			c.text = "aws "
 			c.cursor = len(c.text)
 		case 's':
+			if _, review, err := settings.ReviewCheckout(c.home, c.cwd); err == nil && review.Project {
+				c.notice = settings.ErrProjectSetup.Error()
+				return
+			}
 			c.startSetup()
 		case 'a':
 			c.page = history

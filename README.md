@@ -16,7 +16,8 @@ request and returns limited results. Choose a workflow per session.
   reads with an identity check before each live service call.
   [Preview a request offline](#preview-an-aws-request-offline) before setup.
 
-Use [`permit rules`](#review-permissions) to see available operations,
+Share [AWS read rules](#share-an-aws-setup-draft) with a checked-in
+`.permit.json`. Use [`permit rules`](#review-permissions) to see available operations,
 [`permit explain`](#preview-other-providers) to check one request and
 [`permit status --events`](#review-saved-activity) to follow what happened.
 The [architecture guide](ARCHITECTURE.md) maps those commands to the code.
@@ -99,6 +100,75 @@ For a named grant, revoke it and save a replacement. Change strategies
 are reviewed with each concrete plan. A changed strategy invalidates the
 old plan for approval and recovery.
 
+### Share an AWS setup draft
+
+Commit a `.permit.json` in the repository root to give teammates the same
+AWS read rules. For example, this project allows staging diagnostics while
+disabling the task listing operation.
+
+```json
+{
+  "version": 1,
+  "preset": "ecs-diagnostics",
+  "cluster": "staging",
+  "deny": ["aws.ecs.list-tasks"]
+}
+```
+
+On the host, run these commands from the directory containing the file.
+
+```sh
+permit rules --project          # offline, also accepts --json
+permit setup --project          # choose a local identity and approve once
+permit rules                    # check the effective checkout scope
+permit codex                    # or permit claude or permit sh
+```
+
+Setup shows any changes from this directory's previous approval. Press Esc
+to leave the diff, choose a profile, verify the account and region, then
+press Enter to review. Press `r` for the rules and exclusions. Verify with
+STS and confirm the identity to save. The private approval sets the maximum
+access for this directory. The file alone grants nothing.
+
+| Change after approval | Next checkout launch |
+| --- | --- |
+| Whitespace, key order or reordered exclusions | Continue without a prompt |
+| Narrower preset, narrower cluster limit or additional exclusions | Use the tighter rules automatically |
+| Return to any selection within the approved maximum | Continue without a prompt |
+| Broader preset, different pinned cluster or removal of an approved exclusion | Pause for host review |
+| Missing, invalid or linked file | Stop until repaired |
+
+Use `permit rules --project --diff` to compare the file with the approved
+maximum and see whether approval is required (`requiresApproval` in JSON).
+Use `permit setup --project` to accept a new maximum. Reapprove
+a tighter file to make its restrictions permanent across branch switches.
+Use `permit rules --diff` to review installed rule upgrades. Open sessions
+keep the scope selected at launch.
+
+Version 1 requires `preset` (`ecs-diagnostics` or `aws-metadata`) and
+`cluster` (one name, `"*"` for all or `"-"` for listing only). The optional
+`deny` array takes individual AWS rule IDs. Use one regular file of at most
+16 KiB. Duplicate keys, unknown fields, credentials, profile selectors,
+commands and includes are rejected. Keep secrets out of the file.
+
+In a new checkout, interactive setup discovers the file in the current
+directory. You can start directly with `permit codex`, `permit claude` or
+`permit sh` and review it on first use. Existing standalone approvals
+require `permit setup --project` to opt in. Subdirectory launches use the
+file at the directory where you saved the project approval.
+An unapproved nested file cannot take over. Explicit one-off scopes
+and named grants remain independent. A full
+`local --save` replaces a project binding with a standalone scope. Trusted
+operators can choose a different scope, so retain independent IAM controls.
+
+The [native profiles](#local-trust-boundary) keep `.permit.json` readable
+and deny writes at the launch directory and the nearest Git root, including
+creation when absent. Existing intervening project files are protected too.
+A symlink or additional hard link there prevents launch. Switch branches
+that change these files outside the session. [Brokered Git](#git-on-macos)
+also checks commits. Other working copies, unmediated tools and processes
+outside the sandbox need separate protection.
+
 ## Local AWS reads on macOS
 
 Launch from the directory where you want the agent to work. Bare `permit`
@@ -112,7 +182,8 @@ From the checkout root, run `permit codex`, `permit claude` or `permit sh`.
 In a terminal, these commands open setup if needed and start the session
 after you save. Use `permit setup` to configure access without launching.
 
-If you already set up another checkout, **reuse its scope with one approval**.
+Without a [project file](#share-an-aws-setup-draft), you can **reuse a
+standalone scope with one approval**.
 Use ↑/↓ to review saved scopes. Check the directory, profile, account,
 region, ECS limit, preset and role ID. Press `r` to read the rules and
 exclusions, then Esc to return. Press `y` to verify with STS. For a pinned
@@ -120,7 +191,7 @@ role, a match saves a copy for this directory and continues. An account-only
 scope requires a second confirmation of the identity and pins the role if
 available. Press `n` for fresh setup or Esc to cancel from the reuse screen.
 
-Suggestions come from private local settings, including scopes from
+Suggestions come from standalone private settings, including scopes from
 `local --save` and potentially deleted checkouts. Identical scopes appear
 once. Saving a copy keeps checkouts independent. Later edits to one copy
 do not update or revoke the others. No checkout receives access automatically.
@@ -714,8 +785,8 @@ Kubernetes permissions.
 ## Git on macOS
 
 Save a grant for one repository and the branches an agent may push. **The
-grant approves every fast-forward push to those branches without another
-prompt.** Your Git login and signing key stay on the host.
+grant pre-approves eligible fast-forward pushes to those branches.** Your
+Git login and signing key stay on the host.
 
 Run both commands from the root of the checkout. Review the printed URL,
 identity and key, because an earlier session could have edited `.git/config`.
@@ -753,6 +824,11 @@ git pull --rebase origin main
 
 Permit blocks force pushes, deletions, tags, other remotes and branches, and
 new commits by another author. A push can add up to 100 commits and 64 MiB.
+The host checks every new commit against its parents and an existing branch
+against its previous tip. A change to `.permit.json` at any depth, including
+case variants, stops the push before signing. Publish project policy changes
+outside Permit. **Upgrading from git.push v1** requires reviewing the diff
+and recreating the Git grant for v2.
 Each push is sent once. If the reply is lost, Permit reads the remote branch
 back. An `unconfirmed` result means you should run `git fetch` and check
 before pushing again.

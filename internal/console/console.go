@@ -38,6 +38,7 @@ const (
 // State belongs to the event loop. Workers only receive copies of the request.
 type Console struct {
 	draftPreset                    string
+	project                        *settings.Project
 	home, cwd                      string
 	Scope                          aws.Scope
 	setupOnly                      bool

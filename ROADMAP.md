@@ -1,6 +1,6 @@
 # Permit roadmap and handoff
 
-Updated 2026-12-23. The milestones below are a proposed sequence.
+Updated 2026-12-24. The milestones below are a proposed sequence.
 See [DESIGN.md](DESIGN.md) for product decisions and
 release gates and [README.md](README.md) for what works now.
 
@@ -24,6 +24,31 @@ without reading the whole conversation?
    removals and changed revisions are easy to spot. Evaluate a decision-level
    comparison of candidate presets and strategy changes across releases.
    Per-plan approval already binds rollout and recovery revisions.
+
+## Project setup and credential isolation
+
+Follow the [design and comparison](DESIGN.md#project-configuration-and-delegated-credentials).
+Use one staging service for the first two milestones so the developer can
+compare what the project requested with what actually ran.
+
+1. **Share AWS rules.** [Project setup](README.md#share-an-aws-setup-draft)
+   supports offline preview, diffs and an approved maximum. Check that a
+   branch switch can narrow access without prompting and that teams
+   understand when the full approved scope can return.
+   Repeat setup with two different developer profiles and the same draft.
+2. **Show the complete launch boundary.** Compare effective provider rules
+   with filesystem, environment and network access on each native profile.
+   Test a child process as well as the agent. Benchmark an optional nono
+   backend against the same fixtures before choosing an integration.
+3. **Replace one synthetic credential.** Try a fixed read endpoint with a
+   host-held bearer token. Inspect child environment, IPC, output and history
+   for both tokens. Check wrong route, expiry, replay after shutdown, reflected
+   secrets, redirects, recording failure and ambiguous upstream outcomes.
+   Require a separate review before using a real service.
+4. **Expand only after those checks.** Try a second task using an existing
+   named grant. Demonstrate that missing grants and conflicting limits fail
+   closed. Evaluate independent audit verification and opt-in file recovery
+   separately, including interrupted runs and edits by another process.
 
 ## AWS program proxy and sandbox
 

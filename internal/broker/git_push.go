@@ -124,6 +124,27 @@ func (s *GitSession) push(ctx context.Context, r git.Request) (*git.PushReply, e
 	if len(added) > git.MaxCommits {
 		return nil, policy.Denied("Push has more than 100 new commits. Run git fetch, or ask the operator to push it")
 	}
+	// The agent can build trees without writing the working copy. Check
+	// every new commit against each parent, even if a later commit reverts
+	// the edit. Also check the destination against its old tip in case
+	// the proposed commits already exist on a different remote branch.
+	var revisions strings.Builder
+	for _, hash := range added {
+		revisions.WriteString(hash + "\n")
+	}
+	if tip != "" {
+		revisions.WriteString(r.Commit + " " + tip + "\n")
+	}
+	if revisions.Len() > 0 {
+		changed, err := s.git(ctx, revisions.String(), "diff-tree", "--stdin", "--root", "-m", "-r",
+			"--no-renames", "--no-commit-id", "--name-only", "--", ":(icase,glob)**/.permit.json")
+		if err != nil {
+			return nil, errGitMirror
+		}
+		if changed != "" {
+			return nil, policy.ScopeError("Project rules are read-only. Ask the operator to publish .permit.json changes outside Permit")
+		}
+	}
 	// Check the whole range before asking for the first signature.
 	commits := make([]gitCommit, len(added))
 	for i, hash := range added {

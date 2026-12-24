@@ -268,6 +268,94 @@ changes to rollback behavior. Require deliberate acceptance of broader
 access. Document which cases have been exercised with fixtures and which
 have been observed on real infrastructure.
 
+## Project configuration and delegated credentials
+
+A team should be able to share the answer to “what does diagnosing this
+service take?” Each developer chooses which identity to use and reviews
+what the agent will get. A project can ask for staging diagnostics even
+when the developer routinely works in production. Switching branches must
+never raise access above the approved maximum.
+
+### A shared draft and a private approval
+
+[ai-jail's configuration](https://github.com/akitaonrails/ai-jail#configuration)
+separates global preferences from private policy for a physical project.
+Its older in-tree files are migration inputs. Keep Permit's existing
+private checkout store as the source of authority. Add a portable,
+deliberately untrusted proposal for teams.
+
+- Start with one task in [`.permit.json`](README.md#share-an-aws-setup-draft).
+  Use the existing AWS preset, explicit cluster scope and optional rule
+  exclusions. No identity, executable, interpolation, includes or hooks.
+  Keep provider semantics in the Go catalog. Avoid a second rule language.
+- Preview without looking up credentials. First setup can discover the file.
+  Explicit project setup shows a diff from any previous approval. The
+  operator supplies identity and confirms after verification. Recheck the file before saving the reviewed
+  maximum outside the tree. Never execute repository configuration.
+- On launch, find the private approval first. Only a project binding reads
+  the file at that approval's root. Allow any subset of the approved scope
+  that preserves explicit exclusions. This includes returning to the
+  approved maximum after temporary restrictions. A broader request needs
+  review. Missing or invalid files stop launch. A changed installed rule
+  still goes through the existing revision check.
+- Reserve the file path in native profiles. Check incoming commits separately
+  in the Git mirror because the index can differ from the working tree.
+  Teams should protect policy changes in their normal code review process.
+  Trusting everyone with repository write access would also trust unreviewed
+  branches, downloaded patches and local edits.
+- Later, let a project request named tasks across providers. Resolve each
+  against host-selected grants. Show missing capabilities and conflicting
+  pins before launch. Intersect applicable limits and carry denials across
+  every dependency. Never pick a profile, enable a write session or approve
+  a plan by matching a name in a checkout.
+
+### Using a credential without disclosing it
+
+[Bromure Agentic Coding](https://github.com/rderaison/bromure) swaps
+stand-ins at a host proxy outside a VM. [nono's credential modes](https://nono.sh/docs/cli/features/credential-injection)
+distinguish proxy injection from exposing a value in the process environment.
+Permit already has a good path for AWS. The broker reconstructs an approved
+operation and runs the host CLI. Keep signing and identity checks there.
+
+For a client that requires a bearer token, first try one read-only service
+with a configurable endpoint and a synthetic upstream. The following is a
+design for an experiment, outside current enforcement.
+
+1. The host chooses the secret source, HTTPS origin, fixed route, method,
+   accepted inputs and projected response. The agent sees a short-lived
+   opaque stand-in. Keep plaintext out of inherited environment, arguments,
+   files and IPC. Check alternate sources such as login caches separately.
+2. Bind use to the session, service and operation. Any process able to copy
+   the stand-in may try to spend that authority. Claim per-tool isolation
+   only with an independently enforced caller boundary. Expire on session
+   end and revoke on host cancellation.
+3. Validate before resolving the secret. Sync the decision first. Construct
+   a fresh request and set one authorization header on the host. Reject
+   unexpected destinations, duplicate credentials, redirects and unsupported
+   methods. No arbitrary forwarding, TLS interception or text substitution
+   across commands, bodies or logs.
+4. Validate and bound replies, including errors. Withhold reflected tokens
+   and unexpected fields. Record rule, decision and outcome without either
+   token, URLs containing input, headers or bodies. Stop on recording failure.
+   A timeout leaves the outcome uncertain. Never fall back to plaintext.
+
+### What else to borrow from nono
+
+| Reference | Permit decision and proof to seek |
+| --- | --- |
+| [Profiles](https://github.com/nolabs-ai/nono#readme) | Extend the preflight view to show workspace writes, readable credential sources, inherited variable **names**, network reach and broker grants separately. Mark unknown coverage. Compare the preview against native child probes. |
+| [Tool isolation](https://nono.sh/docs/cli/features/tool-sandbox) | Give each trusted helper a minimal environment, filesystem and network scope. Exercise subprocesses and helper chains such as Git invoking SSH. A PATH alias alone cannot establish caller identity. |
+| [Network policy](https://nono.sh/docs/cli/features/networking) | Separate ordinary research traffic from credentialed routes. Prove what happens to direct SDK calls, raw connections and loopback when a broker exits. Report gaps alongside allowed routes. |
+| [Audit](https://nono.sh/docs/cli/features/audit) | Distinguish event capture, verification of recorded events and independent retention. Test truncation and whole-session deletion against a separately protected checkpoint before claiming tamper evidence. |
+| [File recovery](https://nono.sh/docs/cli/features/atomic-rollbacks) | Prototype opt-in review of a bounded workspace against a pre-run baseline including dirty files. Preserve concurrent edits, require confirmation and keep private file contents out of history. Infrastructure recovery still needs provider checks. |
+| [Instruction trust](https://nono.sh/docs/cli/features/trust) | Later, show provenance and changes for shared instructions and skills. Verified origin cannot authorize a provider action. |
+
+Evaluate nono as an optional isolation backend against the same native
+fixtures before building another supervisor. Check startup time, existing
+logins, denial behavior, helper isolation and offline operation. Keep
+Permit's deterministic provider checks, plan review and recovery independent
+of the backend. None of these references is a runtime dependency.
+
 ## Where a request runs
 
 The native proxies already exchange requests and replies through

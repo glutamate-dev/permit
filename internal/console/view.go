@@ -127,7 +127,9 @@ func (c *Console) draw(screen tcell.Screen) {
 		v.put(v.w-13, 1, 11, v.warn, "LIVE · READ")
 	}
 	s := c.Scope
-	if c.page == savedActivity {
+	if c.project != nil {
+		v.line(2, v.warn, ".permit.json · review shared AWS rules")
+	} else if c.page == savedActivity {
 		v.line(2, v.normal, "All checkouts · broker requests · UTC")
 	} else if s.Profile != "" {
 		v.line(2, v.normal, fmt.Sprintf("…%s  %s  ECS %s  ·  %s  ·  %s", s.Account[8:], s.Region, aws.ClusterLabel(s.Cluster), s.Profile, s.PinLabel()))
@@ -164,6 +166,10 @@ func (c *Console) draw(screen tcell.Screen) {
 	case setupPage:
 		v.line(4, v.accent, "Use a dedicated read-only profile")
 		for i, name := range []string{"Profile", "Account ID", "Region", "ECS cluster"} {
+			if i == 3 && c.project != nil {
+				v.line(9, v.normal, "ECS cluster    "+aws.ClusterLabel(c.project.Cluster))
+				continue
+			}
 			style := v.muted
 			if c.field == i {
 				style = v.accent
@@ -175,8 +181,13 @@ func (c *Console) draw(screen tcell.Screen) {
 				v.put(17, 6+i, v.w-19, v.normal, c.draft[i])
 			}
 		}
-		v.line(11, v.muted, "ECS  blank = all · name = pin · - = list only")
-		v.line(12, v.muted, "Ctrl-R preset · "+c.proposed().PresetName())
+		if c.project != nil {
+			v.line(11, v.warn, c.proposed().Summary())
+			v.line(12, v.muted, "Project limits apply within your approval")
+		} else {
+			v.line(11, v.muted, "ECS  blank = all · name = pin · - = list only")
+			v.line(12, v.muted, "Ctrl-R preset · "+c.proposed().PresetName())
+		}
 		if v.h >= 19 {
 			v.line(13, v.muted, "Ctrl-L adds CLI profiles · Ctrl-U clears")
 		}
@@ -211,7 +222,9 @@ func (c *Console) draw(screen tcell.Screen) {
 		}
 		v.line(9, v.warn, d.Summary())
 		v.line(10, v.warn, "r rules · IAM permissions unverified")
-		if c.Scope.Profile == "" {
+		if c.project != nil {
+			v.line(11, v.warn, "Bind project rules up to this scope?")
+		} else if c.Scope.Profile == "" {
 			v.line(11, v.normal, "Save settings for this directory?")
 		} else {
 			v.line(11, v.normal, "Replace settings for this directory?")

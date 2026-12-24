@@ -499,3 +499,52 @@ aws sts get-caller-identity && exit 11 || test "$?" -eq 3
 		t.Errorf("expected two API requests per launcher, got %d", calls.Load())
 	}
 }
+
+func TestNativeProjectFile(t *testing.T) {
+	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
+		t.Skip("opt-in native sandbox workflow")
+	}
+	home := testfixture.PhysicalDir(t)
+	t.Setenv("TMPDIR", testfixture.PhysicalDir(t))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	for _, agent := range []string{"codex", "claude", "sh"} {
+		t.Run(agent, func(t *testing.T) {
+			workspace := testfixture.PhysicalDir(t)
+			path := filepath.Join(workspace, settings.ProjectFile)
+			for _, present := range []bool{false, true} {
+				if present {
+					if err := os.WriteFile(path, []byte("original"), 0644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				base, err := session.Build(agent, nil, "/private/tmp/permit-test", home, workspace, session.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				script := `set -eu
+echo changed > other
+if (echo changed >> .permit.json) 2>/dev/null; then exit 31; fi
+if /bin/mv -f other .permit.json 2>/dev/null; then exit 32; fi
+if test -f .permit.json; then
+ test "$(cat .permit.json)" = original
+ if /bin/rm .permit.json 2>/dev/null; then exit 33; fi
+ if /bin/mv .permit.json moved 2>/dev/null; then exit 34; fi
+ if /bin/ln .permit.json alias 2>/dev/null && (echo changed > alias) 2>/dev/null; then exit 35; fi
+else
+ if /bin/ln -s other .permit.json 2>/dev/null; then exit 36; fi
+fi
+echo ok > other`
+				args := append(probeArgs(t, agent, base), "/bin/sh", "-c", script)
+				cmd := exec.Command(base.Path, args...)
+				cmd.Dir, cmd.Env = workspace, base.Env
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("present=%v: %v %s", present, err, out)
+				}
+				data, err := os.ReadFile(path)
+				if present && (err != nil || string(data) != "original") || !present && !os.IsNotExist(err) {
+					t.Fatal("project file changed", err)
+				}
+			}
+		})
+	}
+}

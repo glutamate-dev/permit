@@ -29,11 +29,14 @@ type approval struct {
 	Configuration json.RawMessage
 	Accepted      policy.Snapshot
 	Digest        string
+	Project       bool `json:",omitempty"`
 }
 
 type Review struct {
 	Accepted policy.Snapshot
 	Current  policy.Snapshot
+	Project  bool
+	dir      string
 }
 
 func (r Review) Changed() bool {
@@ -50,11 +53,15 @@ func (a approval) digest() string {
 }
 
 func encodeApproval(g selection, source string) ([]byte, error) {
+	return encodeSelection(g, source, false)
+}
+
+func encodeSelection(g selection, source string, project bool) ([]byte, error) {
 	raw, err := json.Marshal(g)
 	if err != nil || len(raw) > 65536 {
 		return nil, policy.ErrGrant
 	}
-	a := approval{Schema: policy.Schema, Configuration: raw, Accepted: g.Rules(source)}
+	a := approval{Project: project, Schema: policy.Schema, Configuration: raw, Accepted: g.Rules(source)}
 	a.Digest = a.digest()
 	data, err := json.Marshal(a)
 	if err != nil || len(data) >= maxApproval || a.Digest == "" || !a.Accepted.Valid() {
@@ -67,12 +74,12 @@ func encodeApproval(g selection, source string) ([]byte, error) {
 // authorize a request. Invalid or unversioned files never reach this path.
 func decodeApproval(raw []byte, target selection, source string) (Review, error) {
 	var a approval
-	if bounded.DecodeJSON(raw, &a) != nil || a.Schema != policy.Schema ||
+	if bounded.DecodeJSON(raw, &a) != nil || a.Schema != policy.Schema || a.Project && source != "checkout" ||
 		!a.Accepted.Valid() || a.Accepted.Scope.Source != source || a.Digest == "" || a.Digest != a.digest() ||
 		len(a.Configuration) > 65536 || bounded.DecodeJSON(a.Configuration, target) != nil {
 		return Review{}, policy.ErrGrant
 	}
-	return Review{Accepted: a.Accepted, Current: target.Rules(source)}, nil
+	return Review{Accepted: a.Accepted, Current: target.Rules(source), Project: a.Project}, nil
 }
 
 const maxApproval = 256 << 10
@@ -169,6 +176,7 @@ func ReviewCheckout(home, cwd string) (aws.Scope, Review, error) {
 	for dir := root; dir != home && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 		s, review, err := reviewScope(checkoutPath(home, dir))
 		if !errors.Is(err, ErrNoSettings) {
+			review.dir = dir
 			return s, review, err
 		}
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {

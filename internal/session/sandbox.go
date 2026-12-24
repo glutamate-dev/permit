@@ -32,7 +32,7 @@ func Contains(parent, child string) bool {
 	}
 }
 
-// Everything in the workspace is writable, for every agent.
+// The workspace is writable except for explicit protections.
 func CheckWorkspace(home, workspace string) error {
 	if Contains(workspace, home) {
 		return errWorkspace

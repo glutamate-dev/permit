@@ -12,6 +12,33 @@ import (
 	"github.com/glutamate-dev/permit/internal/settings"
 )
 
+// FirstSetup can suggest a shared selection only when the host has found
+// no approval. Saving remains create-only, including during concurrent setup.
+func FirstSetup(home, cwd string, setupOnly bool) (*Console, error) {
+	p, err := settings.ReadProject(cwd)
+	if errors.Is(err, settings.ErrNoProject) {
+		return New(home, cwd, aws.Scope{}, setupOnly), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	c := NewProject(home, cwd, aws.Scope{}, p, settings.ProjectComparison{})
+	c.setupOnly = setupOnly
+	return c, nil
+}
+
+// NewProject keeps repository choices separate from both the approved
+// scope and the operator's editable identity fields.
+func NewProject(home, cwd string, s aws.Scope, project settings.Project, review settings.ProjectComparison) *Console {
+	c := &Console{home: home, cwd: cwd, Scope: s, setupOnly: true, project: &project}
+	c.setupForm()
+	if s.Profile != "" && review.Changed() {
+		c.title, c.back = "Project changes", setupPage
+		c.showLines(permissions, display.ProjectDiff(review.Accepted, review.Current))
+	}
+	return c
+}
+
 func (c *Console) startSetup() {
 	if c.Scope.Profile == "" {
 		c.saved = settings.SavedScopes(c.home)
@@ -79,7 +106,7 @@ func (c *Console) selectProfile(name string) {
 	c.focus(1)
 	if c.draft[1] != "" {
 		c.focus(2)
-		if c.draft[2] != "" {
+		if c.draft[2] != "" && c.project == nil {
 			c.focus(3)
 		}
 	}
@@ -105,6 +132,9 @@ func (c *Console) profileChoices() []string {
 }
 
 func (c *Console) proposed() aws.Scope {
+	if c.project != nil {
+		return c.project.Apply(aws.Scope{Profile: c.draft[0], Account: c.draft[1], Region: c.draft[2]})
+	}
 	sel := c.Scope
 	sel.Preset = c.draftPreset
 	if len(c.saved) > 0 && c.pos < len(c.saved) {
@@ -129,7 +159,13 @@ func (c *Console) saveScope(draft aws.Scope) {
 		return
 	}
 	c.journal = nil
-	s, err := settings.SaveOrRead(c.home, c.cwd, &draft, c.Scope.Profile == "")
+	var s aws.Scope
+	var err error
+	if c.project != nil {
+		s, err = settings.SaveProject(c.home, c.cwd, draft, c.Scope.Profile == "")
+	} else {
+		s, err = settings.SaveOrRead(c.home, c.cwd, &draft, c.Scope.Profile == "")
+	}
 	if errors.Is(err, os.ErrExist) {
 		c.notice = "Settings changed · reopen to review"
 		return
@@ -139,6 +175,7 @@ func (c *Console) saveScope(draft aws.Scope) {
 		return
 	}
 	c.saved = nil
+	c.project = nil
 	c.Scope = s
 	c.catalog = s.Reads()
 	c.page = browse

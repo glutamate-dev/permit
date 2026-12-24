@@ -106,7 +106,10 @@ func LaunchLocal(args []string, audit io.Writer) error {
 	if flags.NFlag() == 0 {
 		s, err = settings.LaunchScope(home, cwd)
 		if errors.Is(err, settings.ErrNoSettings) && len(forward) == 0 && session.Interactive() {
-			c := console.New(home, cwd, aws.Scope{}, true)
+			c, setupErr := console.FirstSetup(home, cwd, true)
+			if setupErr != nil {
+				return setupErr
+			}
 			c.StartAfter = agent
 			if err := c.Run(); err != nil {
 				return err

@@ -5,6 +5,8 @@ const ConsoleUsage = `Permit  ·  Scoped reads and approved changes for coding a
   permit                       Open the console in a terminal
   permit console               Browse reads, launch agents and review activity
   permit setup                 Reuse a saved AWS scope or configure a new one
+  permit setup --project       Review and bind .permit.json to this checkout
+  permit rules --project [--diff] [--json]  Preview shared AWS rules offline
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
   permit changes help          Propose and review Kubernetes and ECS changes
   permit kubectl help          Inspect workloads and opt into bounded pod logs
