@@ -3,80 +3,62 @@ package broker
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/aws"
-	"github.com/glutamate-dev/permit/internal/broker/internal/kubectl"
 	"github.com/glutamate-dev/permit/internal/policy"
-	"github.com/glutamate-dev/permit/internal/settings"
 )
 
-// The host binds a single set of grants and clients for the session.
+// The host binds a source of grants and a set of clients for the session.
 // A request can select an operation, never a new grant or executor.
 type binding struct {
-	grants access.Grants
-	ctx    context.Context
-	home   string
-	aws    *AWS
-	kube   *kubectl.Session
-	git    *GitSession
-	queue  *changeQueue
+	ctx     context.Context
+	load    func() access.Grants
+	clients *clients
+	queue   *changeQueue
 }
 
-// A list of effective rules and a proposal both depend on the complete
-// binding. A single provider read depends only on its own grant. Status
-// remains available after revocation so an agent can learn the outcome.
-func (b binding) check(r *access.Request) error {
-	all := r == nil || r.Decision.Action == "changes propose" || r.Decision.Action == "changes scope"
-	if b.grants.Kubernetes != nil && (all || r.Kube != nil) && (b.kube == nil || !b.kube.Current()) {
-		return policy.ScopeError("Kubernetes grant revoked or changed. End this session")
-	}
-	if b.grants.Git != nil && (b.git == nil || !b.git.current()) {
-		return policy.ScopeError("Git grant revoked or changed. End this session")
-	}
-	if g := b.grants.Database; g != nil {
-		current, err := settings.LoadDatabase(g.Kind(), b.home, g.Name)
-		if err != nil || !reflect.DeepEqual(*g, current) || b.aws == nil || b.aws.Scope != g.AWS {
-			return policy.ScopeError("Database grant revoked or changed. End this session")
-		}
-	}
-	if b.queue != nil && b.grants.AWS != nil && (all || r.AWS != nil) && (b.aws == nil || !b.queue.currentECS(b.aws)) {
-		return policy.ScopeError("Saved ECS scope changed. End this session")
-	}
-	return nil
+// call is one request with the rules in force when it was decided.
+type call struct {
+	binding
+	access.Request
+	grants access.Grants
+	rules  policy.Snapshot
 }
 
 func (b binding) handle(args []string, j *audit.Journal) ([]byte, error) {
 	if b.queue != nil && (j == nil || b.queue.j != j) {
 		return nil, audit.ErrHistory
 	}
+	// Resolve the operator's switches for every request. Work that was
+	// already authorized may finish.
+	g := b.load()
+	g.ChangeStatus = b.queue != nil && b.queue.used()
+	rules := g.Rules("session")
 	if slices.Equal(args, []string{"rules"}) {
-		if err := b.check(nil); err != nil {
-			return nil, err
-		}
-		return json.Marshal(b.grants.Rules("session"))
+		return json.Marshal(rules)
 	}
 	if len(args) > 1 && args[0] == "explain" {
-		r := b.grants.Preview(args[1:], "session")
-		return json.Marshal(access.Explain(r.Guard(b.check(&r))))
+		return json.Marshal(access.Explain(g.Preview(args[1:], "session")))
 	}
-	r := b.grants.Compile(args, "session")
-	return b.run(r.Guard(b.check(&r)), j)
+	if _, err := j.Authorize(rules); err != nil {
+		return nil, err
+	}
+	return call{binding: b, Request: g.Compile(args, "session"), grants: g, rules: rules}.run(j)
 }
 
 // This is the single protected request lifecycle. The journal must
 // accept the decision before dispatch and the outcome before release.
-func (b binding) run(r access.Request, j *audit.Journal) ([]byte, error) {
-	t, err := j.Begin(r.Decision, r.Requested)
+func (c call) run(j *audit.Journal) ([]byte, error) {
+	t, err := j.Begin(c.Decision, c.Requested)
 	if err != nil {
 		return nil, err
 	}
 	out := audit.Outcome{Status: "ok"}
-	data, err := b.dispatch(r, t, &out)
+	data, err := c.dispatch(t, &out)
 	if err != nil {
 		out = audit.Outcome{Status: audit.Result(err)}
 	}
@@ -89,26 +71,22 @@ func (b binding) run(r access.Request, j *audit.Journal) ([]byte, error) {
 	return data, nil
 }
 
-func (b binding) dispatch(r access.Request, t *audit.Trace, out *audit.Outcome) ([]byte, error) {
+func (c call) dispatch(t *audit.Trace, out *audit.Outcome) ([]byte, error) {
 	switch {
-	case r.AWS != nil:
-		client := b.aws
-		if client == nil {
-			opened, err := openAWS(b.ctx, b.home, *b.grants.AWS)
-			if err != nil {
-				return nil, err
-			}
-			client = &opened
+	case c.AWS != nil:
+		client, err := c.clients.awsFor(*c.grants.AWS)
+		if err != nil {
+			return nil, err
 		}
-		return client.readAWS(*r.AWS, t, out)
-	case r.Kube != nil:
-		return b.readKube(*r.Kube, t, out)
-	case r.Query != nil:
-		return b.readDatabase(*r.Query, t, out)
-	case r.Git != nil:
-		return b.runGit(*r.Git, t, out)
-	case b.queue != nil:
-		return b.runChange(r, t, out)
+		return client.readAWS(*c.AWS, t, out)
+	case c.Kube != nil:
+		return c.readKube(t, out)
+	case c.Query != nil:
+		return c.readDatabase(t, out)
+	case c.Git != nil:
+		return c.runGit(t, out)
+	case c.queue != nil:
+		return c.runChange(t, out)
 	}
 	return nil, policy.ErrDenied
 }

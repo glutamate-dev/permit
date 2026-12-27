@@ -32,14 +32,19 @@ func recoveryQueue(ctx context.Context, home string, j *audit.Journal, p changes
 	}
 	if want := p.ECS; want != nil {
 		if saved, err := settings.LaunchScope(home, p.Workspace); err == nil {
-			if got, err := saved.PinECS(want.Cluster); err == nil && got == *want {
+			reviewed, _ := want.ForChanges(want.Cluster)
+			if got, err := saved.ForChanges(want.Cluster); err == nil && got == reviewed {
 				if aws, err := openAWS(ctx, home, got); err == nil {
 					b = &aws
 				}
 			}
 		}
 	}
-	return newChangeQueue(ctx, j, home, p.Workspace, p.Agent, k, b)
+	q := newQueue(j, home, p.Workspace, p.Agent)
+	if q.aim(ctx, k, b) != nil {
+		_ = q.aim(ctx, k, nil)
+	}
+	return q
 }
 
 type recoveryFactory func(context.Context, string, *audit.Journal, changes.Plan) *changeQueue
@@ -86,6 +91,7 @@ func manualRollback(home, id string, in io.Reader, out io.Writer, open recoveryF
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	q := open(ctx, home, j, p)
+	e.target = q.changeTarget
 	var text strings.Builder
 	fmt.Fprintf(&text, "Permit · manual rollback %s · %s\nOriginal session %s in %s\n", id, e.Receipt.State, p.Session, strconv.QuoteToASCII(p.Workspace))
 	p.RenderScopes(&text)

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/glutamate-dev/permit/internal/aws"
+	"github.com/glutamate-dev/permit/internal/bounded"
 	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
@@ -29,7 +30,45 @@ func Client(dir string, args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return SendRequest(dir, cmd, format, w)
+	return SendRequest(dir, append([]string{"aws"}, cmd...), format, w)
+}
+
+// SessionReply asks the broker for metadata about the session. It is never
+// recorded and cannot carry notices.
+func SessionReply(dir string, args []string, out any) error {
+	reply, err := ipc.Exchange(dir, args)
+	if err != nil {
+		return err
+	}
+	if reply.Problem != nil {
+		return reply.Problem
+	}
+	if reply.Error != "" || len(reply.Notices) != 0 || reply.AccessChanged || bounded.DecodeJSON(reply.Data, out) != nil {
+		return ipc.ErrUnavailable
+	}
+	return nil
+}
+
+// SessionRules returns the permissions in force right now.
+func SessionRules(dir string) (policy.Snapshot, error) {
+	var s policy.Snapshot
+	if err := SessionReply(dir, []string{"rules"}, &s); err != nil {
+		return policy.Snapshot{}, err
+	}
+	if !ValidRules(s) {
+		return policy.Snapshot{}, ipc.ErrUnavailable
+	}
+	return s, nil
+}
+
+// ValidRules accepts session snapshots without host identity details.
+func ValidRules(s policy.Snapshot) bool {
+	for _, scope := range s.Scopes {
+		if scope.Account != "" || scope.RolePinned {
+			return false
+		}
+	}
+	return s.Scope.Source == "session" && s.Scope.Account == "" && !s.Scope.RolePinned && s.Valid()
 }
 
 func SendRequest(dir string, cmd []string, format Presentation, w io.Writer) error {
@@ -39,6 +78,9 @@ func SendRequest(dir string, cmd []string, format Presentation, w io.Writer) err
 	}
 	for _, notice := range res.Notices {
 		notice.Print(os.Stderr)
+	}
+	if res.AccessChanged {
+		fmt.Fprintln(os.Stderr, "Permit · The operator changed access. Run permit rules to see the current permissions")
 	}
 	if res.Problem != nil {
 		return res.Problem
@@ -50,31 +92,24 @@ func SendRequest(dir string, cmd []string, format Presentation, w io.Writer) err
 }
 
 func clientHelp(dir string, args []string, w io.Writer) error {
-	// These environment hints only affect help. Clean shells get the full catalog.
+	// A shell outside a session gets the full catalog.
 	cluster := "*"
-	hasScope := dir != "" && os.Getenv("PERMIT_SESSION") == dir
+	reads := aws.Scope{Cluster: cluster, Preset: aws.Metadata}.Reads()
+	hasScope := dir != ""
 	if hasScope {
-		if mode := os.Getenv("PERMIT_MODE"); mode == "redshift" || mode == "mysql" || mode == "kubectl" || mode == "git" {
-			return policy.Denied("Scoped session. Run permit " + mode + " help")
+		rules, err := SessionRules(dir)
+		if err != nil {
+			return err
 		}
-		cluster = os.Getenv("PERMIT_ECS_CLUSTER")
-		if cluster != "" && cluster != "*" && !aws.SimpleID.MatchString(cluster) {
-			return policy.ErrDenied
-		}
-	}
-	preset := os.Getenv("PERMIT_PRESET")
-	if preset == "" {
-		preset = aws.Metadata
-	}
-	reads := (aws.Scope{Cluster: cluster, Preset: preset, Deny: os.Getenv("PERMIT_DENY")}).Reads()
-	if hasScope && os.Getenv("PERMIT_MODE") == "changes" {
-		if cluster == "" {
-			return policy.Denied("No ECS scope. Use permit changes scope")
-		}
+		cluster = aws.LabelCluster(rules.ScopeOf("aws").Cluster)
+		reads = aws.Scope{Cluster: cluster, Preset: aws.Metadata}.Reads()
 		for key := range reads {
-			if !aws.ChangeRead(key) {
+			if !slices.ContainsFunc(rules.Rules, func(r policy.Rule) bool { return strings.HasPrefix(r.ID, "aws.") && r.Action == key }) {
 				delete(reads, key)
 			}
+		}
+		if len(reads) == 0 {
+			return policy.Denied("AWS access is switched off for this checkout. Only the operator can enable it with permit access")
 		}
 	}
 	if len(args) == 3 {

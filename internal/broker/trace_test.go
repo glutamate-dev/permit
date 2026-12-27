@@ -51,7 +51,7 @@ func TestMixedChangeTrace(t *testing.T) {
 		t.Fatal(receipt, f.writes, inspections)
 	}
 	p, err := pendingReview(q.home, receipt.ID)
-	if err != nil || p.PolicyDigest != rules.Digest() || receipt.Request != p.Request || receipt.Digest != changes.Digest(p) || !slices.Equal(p.Strategies, explain.Strategies) {
+	if err != nil || p.AccessDigest != rules.Digest() || receipt.Request != p.Request || receipt.Digest != changes.Digest(p) || !slices.Equal(p.Strategies, explain.Strategies) {
 		t.Fatal(err, receipt)
 	}
 	review := decideForTest(t, q, receipt.ID, "approve")
@@ -186,17 +186,22 @@ func TestRevocationBlocksSessionRulesPreviewAndProposal(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
 	pending := f.request(t, "propose", "kube api restart")
-	path, err := settings.GrantFile(q.home, "kubectl", q.base.Kube.Grant)
+	path, err := settings.GrantFile(q.home, "kubectl", q.kube.Grant)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = q.handle([]string{"rules"}, q.j); !errors.Is(err, policy.ErrDenied) {
+	raw, err := q.handle([]string{"rules"}, q.j)
+	var rules policy.Snapshot
+	if err != nil || json.Unmarshal(raw, &rules) != nil {
 		t.Fatal(err)
 	}
-	raw, err := q.handle([]string{"explain", "changes", "propose", mixedChange}, q.j)
+	if _, ok := rules.Lookup("changes.propose"); ok {
+		t.Fatal("revoked proposals still listed")
+	}
+	raw, err = q.handle([]string{"explain", "changes", "propose", mixedChange}, q.j)
 	var preview access.Explanation
 	if err != nil || json.Unmarshal(raw, &preview) != nil || !preview.ValidReply("changes propose") || preview.Condition != "grant.changed" || preview.Effect != policy.Deny {
 		t.Fatal(string(raw), err)

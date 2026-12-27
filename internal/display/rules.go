@@ -4,6 +4,7 @@ package display
 import (
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -68,6 +69,10 @@ func printRule(w io.Writer, prefix string, r policy.Rule) {
 func Rules(s policy.Snapshot) string {
 	var out strings.Builder
 	Scope(&out, s.Scope)
+	for _, name := range slices.Sorted(maps.Keys(s.Scopes)) {
+		fmt.Fprint(&out, name, " · ")
+		Scope(&out, s.Scopes[name])
+	}
 	fmt.Fprintf(&out, "%d rules · deny by default · %s\n", len(s.Rules), s.Digest())
 	for _, id := range s.Excluded {
 		fmt.Fprintln(&out, "Disabled ·", id)

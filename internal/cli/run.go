@@ -23,6 +23,8 @@ func Run(args []string) error {
 		return nil
 	}
 	switch args[0] {
+	case "access":
+		return Access(args[1:], os.Stdin, os.Stdout)
 	case "changes":
 		return ChangesCommand(args[1:], os.Stdin, os.Stdout)
 	case "kubectl":

@@ -51,7 +51,14 @@ func TestNativeChanges(t *testing.T) {
 	if _, err = settings.Checkout(home, workspace, &b.Scope); err != nil {
 		t.Fatal(err)
 	}
-	mode := session.Options{Kube: kubeAccess(k), Cluster: b.Cluster, Changes: true}
+	if err = settings.SwitchOff(home, workspace, []string{"aws.sqs.list-queues"}); err != nil {
+		t.Fatal(err)
+	}
+	switches, _ := filepath.Glob(filepath.Join(settings.Dir(home), "access-*.json"))
+	if len(switches) != 1 {
+		t.Fatal(switches)
+	}
+	mode := session.Options{Protected: k.Protected}
 	path, err := os.MkdirTemp("/private/tmp", "permit-")
 	if err != nil {
 		t.Fatal(err)
@@ -106,13 +113,16 @@ func TestNativeChanges(t *testing.T) {
 	decision, _ := settings.GrantFile(home, "decision", r.ID)
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		out = run(agent, `
-test "$PERMIT_MODE" = changes
+test -z "${PERMIT_MODE-}"
 test "$KUBECONFIG" = /dev/null
 test -z "${AWS_SECRET_ACCESS_KEY-}${KUBE_TOKEN-}${MYSQL_PWD-}"
-for file in "$2" "$4" "$5"; do
+for file in "$2" "$4" "$5" "$6"; do
   if cat "$file" >/dev/null 2>&1; then exit 6; fi
 done
 if (echo denied > "$3") 2>/dev/null; then exit 7; fi
+if (echo denied >> "$6") 2>/dev/null; then exit 14; fi
+permit access on git --yes && exit 15 || test "$?" -eq 3
+permit access && exit 16 || test "$?" -eq 3
 permit changes scope
 kubectl scope
 permit changes status "$1"
@@ -120,7 +130,7 @@ permit changes review "$1" && exit 8 || test "$?" -eq 3
 permit changes rollback "$1" && exit 11 || test "$?" -eq 3
 aws ecs update-service --cluster demo --service worker --desired-count 3 && exit 9 || test "$?" -eq 3
 kubectl patch deployment api --type=json --patch='[]' && exit 10 || test "$?" -eq 3
-`, r.ID, review, decision, k.Grant.ConfigFiles[0], j.File.Name())
+`, r.ID, review, decision, k.Grant.ConfigFiles[0], j.File.Name(), switches[0])
 		for _, want := range []string{"shop", "demo", "pending"} {
 			if !strings.Contains(out, want) {
 				t.Fatal(agent, out)

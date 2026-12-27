@@ -119,7 +119,7 @@ func TestNativeSandbox(t *testing.T) {
 	}
 	go func() {
 		defer close(done)
-		requestHandler(AWS{testfixture.Scope, testfixture.Read}.Tracked).serve(ctx, root, &log, j)
+		requestHandler(AWS{testfixture.Scope, testfixture.Read}.Handle).serve(ctx, root, &log, j)
 	}()
 	defer func() {
 		cancel()
@@ -134,7 +134,7 @@ func TestNativeSandbox(t *testing.T) {
 	}()
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		t.Run(agent, func(t *testing.T) {
-			base, err := session.Build(agent, nil, path, home, workspace, session.Options{Cluster: testfixture.Scope.Cluster})
+			base, err := session.Build(agent, nil, path, home, workspace, session.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -235,7 +235,7 @@ func TestNativeDevelopmentWorkflow(t *testing.T) {
 	}
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		t.Run(agent, func(t *testing.T) {
-			base, err := session.Build(agent, nil, testfixture.PhysicalDir(t), home, workspace, session.Options{Cluster: testfixture.Scope.Cluster})
+			base, err := session.Build(agent, nil, testfixture.PhysicalDir(t), home, workspace, session.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -374,7 +374,7 @@ func testNativeDatabase(t *testing.T, g database.Grant, secret, relation string)
 	defer func() { cancel(); <-done }()
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		t.Run(agent, func(t *testing.T) {
-			base, err := session.Build(agent, nil, path, home, workspace, session.Options{Database: g.Kind()})
+			base, err := session.Build(agent, nil, path, home, workspace, session.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -439,7 +439,7 @@ func TestNativeKubectl(t *testing.T) {
 	if err = settings.SaveKube(home, k.Grant); err != nil {
 		t.Fatal(err)
 	}
-	mode := session.Options{Kube: kubeAccess(k)}
+	mode := session.Options{Protected: k.Protected}
 	path, err := os.MkdirTemp("/private/tmp", "permit-")
 	if err != nil {
 		t.Fatal(err)

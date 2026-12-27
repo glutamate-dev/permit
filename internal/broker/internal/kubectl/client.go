@@ -157,46 +157,71 @@ func KubeSource(home, cwd, path string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Size() <= bounded.MaxOutput
 }
 
-func Open(ctx context.Context, home, cwd string, g kube.Grant) (*Session, error) {
+// DefaultPaths are the kubeconfig locations and programs to protect in
+// every session.
+func DefaultPaths(home string) ([]string, error) {
+	paths, err := session.KubePaths(home)
+	if err != nil {
+		return nil, kube.ErrConfig
+	}
+	return session.ResolvePaths(paths)
+}
+
+// References returns every file behind a grant, including external keys.
+func References(ctx context.Context, home, cwd string, g kube.Grant) ([]string, error) {
+	_, _, paths, err := inspect(ctx, home, cwd, g)
+	return paths, err
+}
+
+func inspect(ctx context.Context, home, cwd string, g kube.Grant) (kubeHostCLI, string, []string, error) {
+	fail := func(err error) (kubeHostCLI, string, []string, error) { return kubeHostCLI{}, "", nil, err }
 	exe, err := exec.LookPath("kubectl")
 	if err != nil || !slices.Contains(session.KubectlPaths, exe) {
-		return nil, errors.New("Expected a trusted kubectl at /opt/homebrew/bin/kubectl or /usr/local/bin/kubectl")
+		return fail(errors.New("Expected a trusted kubectl at /opt/homebrew/bin/kubectl or /usr/local/bin/kubectl"))
 	}
 	h := kubeHostCLI{home, exe}
 	paths, err := session.KubePaths(home)
 	if err != nil || len(g.ConfigFiles) == 0 {
-		return nil, kube.ErrConfig
+		return fail(kube.ErrConfig)
 	}
 	for _, path := range g.ConfigFiles {
 		if !KubeSource(home, cwd, path) || len(filepath.SplitList(path)) != 1 {
-			return nil, kube.ErrConfig
+			return fail(kube.ErrConfig)
 		}
 		paths = append(paths, path)
 	}
 	cfg, _, err := h.config(ctx, g, false)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
-	g.Context = cfg.Current
 	for _, ref := range []string{cfg.Clusters[0].Cluster.CA, cfg.Users[0].User.Key, cfg.Users[0].User.Cert} {
 		if ref == "" {
 			continue
 		}
 		if !filepath.IsAbs(ref) {
 			if len(g.ConfigFiles) != 1 {
-				return nil, kube.ErrConfig
+				return fail(kube.ErrConfig)
 			}
 			ref = filepath.Join(filepath.Dir(g.ConfigFiles[0]), ref)
 		}
 		if !KubeSource(home, cwd, ref) {
-			return nil, kube.ErrConfig
+			return fail(kube.ErrConfig)
 		}
 		paths = append(paths, ref)
 	}
 	protected, err := session.ResolvePaths(paths)
 	if err != nil {
-		return nil, kube.ErrConfig
+		return fail(kube.ErrConfig)
 	}
+	return h, cfg.Current, protected, nil
+}
+
+func Open(ctx context.Context, home, cwd string, g kube.Grant) (*Session, error) {
+	h, current, protected, err := inspect(ctx, home, cwd, g)
+	if err != nil {
+		return nil, err
+	}
+	g.Context = current
 	_, fingerprint, err := h.snapshot(ctx, g)
 	if err != nil {
 		return nil, err

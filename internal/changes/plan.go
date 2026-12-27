@@ -25,6 +25,9 @@ const PlanSchema = 1
 type Plan struct {
 	Schema       int
 	PolicyDigest string
+	// AccessDigest identifies all rules of the session at submission. Plans
+	// from single-purpose sessions leave it empty.
+	AccessDigest string `json:",omitempty"`
 	Rule         policy.Ref
 	Strategies   []policy.Ref
 

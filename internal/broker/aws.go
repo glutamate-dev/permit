@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -21,8 +22,18 @@ type AWS struct {
 
 func NewAWS(s aws.Scope, call func(...string) ([]byte, error)) AWS { return AWS{Scope: s, call: call} }
 
+// Tracked runs one AWS request against a fixed scope.
 func (b AWS) Tracked(args []string, j *audit.Journal) ([]byte, error) {
-	return (binding{grants: access.Grants{AWS: &b.Scope}, aws: &b}).handle(args, j)
+	return b.Handle(append([]string{"aws"}, args...), j)
+}
+
+// Handle accepts requests in their wire form, including rules and explain.
+func (b AWS) Handle(args []string, j *audit.Journal) ([]byte, error) {
+	login := b.Scope
+	login.Cluster, login.Preset, login.Deny = "", "", ""
+	c := &clients{ctx: context.Background(), aws: map[aws.Scope]AWS{login: b}}
+	load := func() access.Grants { return access.Grants{AWS: &b.Scope} }
+	return (binding{ctx: c.ctx, load: load, clients: c}).handle(args, j)
 }
 
 func (b AWS) runApproved(cmd []string) ([]byte, error) {

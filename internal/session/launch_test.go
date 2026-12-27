@@ -9,10 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/session"
 	"github.com/glutamate-dev/permit/internal/settings"
-	"github.com/glutamate-dev/permit/internal/testfixture"
 )
 
 func TestAgentEnvironment(t *testing.T) {
@@ -28,7 +26,7 @@ func TestAgentEnvironment(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, agent), []byte("fixture"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd, err := session.Build(agent, []string{"--", "check counts"}, "/private/tmp/permit-test", home, t.TempDir(), session.Options{Cluster: testfixture.Scope.Cluster})
+		cmd, err := session.Build(agent, []string{"--", "check counts"}, "/private/tmp/permit-test", home, t.TempDir(), session.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,12 +49,12 @@ func TestRedshiftLaunch(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	for _, agent := range []string{"codex", "sh"} {
-		cmd, err := session.Build(agent, nil, "/private/tmp/permit-test", home, t.TempDir(), session.Options{Database: database.Redshift})
+		cmd, err := session.Build(agent, nil, "/private/tmp/permit-test", home, t.TempDir(), session.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		args, _ := json.Marshal(cmd.Args)
-		if !bytes.Contains(args, []byte(".pgpass")) || agent == "codex" && !bytes.Contains(args, []byte("permit redshift scope")) || !slices.Contains(cmd.Env, "PERMIT_MODE=redshift") {
+		if !bytes.Contains(args, []byte(".pgpass")) || agent == "codex" && !bytes.Contains(args, []byte("permit redshift")) || strings.Contains(strings.Join(cmd.Env, " "), "PERMIT_MODE") {
 			t.Fatal(cmd.Args)
 		}
 		for _, v := range cmd.Env {

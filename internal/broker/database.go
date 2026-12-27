@@ -8,12 +8,10 @@ import (
 	"io"
 	"time"
 
-	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/broker/internal/sqldb"
 	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/policy"
-	"github.com/glutamate-dev/permit/internal/session"
 	"github.com/glutamate-dev/permit/internal/settings"
 )
 
@@ -59,7 +57,7 @@ func DatabaseHost(k database.Kind, home, cwd string, args []string, out io.Write
 		if err = settings.SaveDatabase(home, g); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(out, "Saved %s · run permit %s run %s sh to test a query\n", name, k, name)
+		_, err = fmt.Fprintf(out, "Saved %s · switch it on with permit access on %s\n", name, k)
 		return err
 	case "revoke":
 		if len(args) != 2 {
@@ -81,36 +79,20 @@ func DatabaseHost(k database.Kind, home, cwd string, args []string, out io.Write
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(g)
-	case "run":
-		if len(args) < 3 {
-			return policy.UsageError(k.Usage())
-		}
-		forward, err := session.AgentArgs(args[2], args[3:])
-		if err != nil {
-			return err
-		}
-		if err = session.CheckWorkspace(home, cwd); err != nil {
-			return err
-		}
-		g, err := settings.LoadDatabase(k, home, name)
-		if err != nil {
-			return err
-		}
-		return RunSession(home, cwd, args[2], forward, g.AWS, io.Discard, &g)
 	}
 	return policy.UsageError(k.Usage())
 }
 
-func databaseHandler(g database.Grant, ctx context.Context, home string, b AWS) requestHandler {
-	return (binding{home: home, ctx: ctx, aws: &b, grants: access.Grants{Database: &g}}).handle
-}
-
-func (b binding) readDatabase(q database.Query, t *audit.Trace, out *audit.Outcome) ([]byte, error) {
-	g := *b.grants.Database
+func (c call) readDatabase(t *audit.Trace, out *audit.Outcome) ([]byte, error) {
+	g, q := *c.Database, *c.Query
 	if q.Statement == "" {
 		return json.Marshal(g.Views)
 	}
-	client := b.aws.traced(t).connection()
+	b, err := c.clients.awsFor(g.AWS)
+	if err != nil {
+		return nil, err
+	}
+	client := b.traced(t).connection()
 	var data []byte
 	run := func(query func() ([]byte, error)) ([]byte, error) {
 		err := t.Call(string(g.Kind())+" select", func() error {
@@ -130,7 +112,7 @@ func (b binding) readDatabase(q database.Query, t *audit.Trace, out *audit.Outco
 		return data, nil
 	}
 	if g.Kind() == database.MySQL {
-		return sqldb.QueryMySQL(g, b.ctx, client, q.Statement, run)
+		return sqldb.QueryMySQL(g, c.ctx, client, q.Statement, run)
 	}
-	return sqldb.Query(g, b.ctx, client, q.Statement, run)
+	return sqldb.Query(g, c.ctx, client, q.Statement, run)
 }

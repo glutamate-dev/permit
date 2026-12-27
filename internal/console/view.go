@@ -3,6 +3,7 @@ package console
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -120,14 +121,22 @@ func (c *Console) draw(screen tcell.Screen) {
 		return
 	}
 	v.put(2, 1, 10, v.active, "  PERMIT  ")
-	v.put(14, 1, v.w-30, v.accent, "AWS  /  "+c.page)
-	if c.Scope.Profile == "" {
+	accessView := slices.Contains([]string{accessPage, accessRules, consentPage, pickPage, formPage}, c.page)
+	if accessView || c.page == launch {
+		v.put(14, 1, v.w-30, v.accent, c.page)
+	} else {
+		v.put(14, 1, v.w-30, v.accent, "AWS  /  "+c.page)
+	}
+	if accessView {
+	} else if c.Scope.Profile == "" {
 		v.put(v.w-7, 1, 5, v.accent, "SETUP")
 	} else {
 		v.put(v.w-13, 1, 11, v.warn, "LIVE · READ")
 	}
 	s := c.Scope
-	if c.project != nil {
+	if accessView {
+		v.line(2, v.normal, displayDirectory(c.cwd, v.w-4))
+	} else if c.project != nil {
 		v.line(2, v.warn, ".permit.json · review shared AWS rules")
 	} else if c.page == savedActivity {
 		v.line(2, v.normal, "All checkouts · broker requests · UTC")
@@ -140,6 +149,8 @@ func (c *Console) draw(screen tcell.Screen) {
 	footer := "Esc back"
 	step := v.h - 10
 	switch c.page {
+	case accessPage, accessRules, consentPage, pickPage, formPage:
+		footer = c.drawAccess(v)
 	case reuse:
 		d := c.saved[c.pos]
 		if len(c.saved) == 1 {
@@ -154,7 +165,7 @@ func (c *Console) draw(screen tcell.Screen) {
 		if d.RoleID != "" {
 			v.line(9, v.normal, "Role  "+d.RoleID)
 			footer = "y verify & save   n new scope   Esc cancel"
-			if c.StartAfter != "" {
+			if c.StartAfter != "" && !c.access.returning {
 				footer = "y verify, save & run " + c.StartAfter + "   n new   Esc quit"
 			}
 		} else {
@@ -234,7 +245,7 @@ func (c *Console) draw(screen tcell.Screen) {
 		if len(c.saved) > 0 {
 			footer = "y save scope    Esc back"
 		}
-		if c.StartAfter != "" {
+		if c.StartAfter != "" && !c.access.returning {
 			footer = "y save & run " + c.StartAfter + "    Esc back"
 		}
 	case browse:
@@ -280,9 +291,9 @@ func (c *Console) draw(screen tcell.Screen) {
 				v.line(v.h-4, v.muted, hint)
 			}
 		}
-		footer = "/ find  : aws  ↵ edit  l launch  a log  ?  q"
+		footer = "/ find  : aws  ↵ edit  l launch  p access  ?  q"
 		if v.w >= 80 {
-			footer = "↑↓ move  / find  : aws  Enter edit  l launch  a log  r rules  s setup  ?  q"
+			footer = "↑↓ move  / find  : aws  Enter edit  l launch  p permissions  a log  s setup  ?  q"
 		}
 	case result, history, savedActivity, permissions:
 		n := len(c.lines)
@@ -334,7 +345,7 @@ func (c *Console) draw(screen tcell.Screen) {
 		v.line(11, v.normal, "Exit to return here and review activity.")
 		if v.h >= 18 {
 			network := []string{"Shell network disabled", "Network enabled", "Network disabled"}[c.scroll]
-			v.line(12, v.muted, network+" · "+s.PinLabel())
+			v.line(12, v.muted, network+" · uses the saved Permissions")
 		}
 		footer = "↑↓ select   Enter launch   Esc cancel"
 	case helpPage:
@@ -343,7 +354,7 @@ func (c *Console) draw(screen tcell.Screen) {
 			"/    filter reads     Esc clears",
 			":    type an aws command (no shell)",
 			"↵    edit, then Enter to run · ^U clear",
-			"l    launch Codex, Claude or Zsh",
+			"p    permissions for agents here    l  launch",
 			"a    activity, then h for saved sessions",
 			"r    rules     s  change scope     q  quit",
 			"Only broker requests are checked.",

@@ -518,7 +518,7 @@ func TestChangePruneInterruptedReview(t *testing.T) {
 	if saved, err := os.ReadFile(otherPath); err != nil || string(saved) != "unrelated" {
 		t.Fatal("touched unrelated record", err)
 	}
-	if _, err := settings.LoadKube(q.home, q.base.Kube.Grant); err != nil {
+	if _, err := settings.LoadKube(q.home, q.kube.Grant); err != nil {
 		t.Fatal("removed grant", err)
 	}
 	var out bytes.Buffer
@@ -556,7 +556,7 @@ func TestChangeSessionIsolation(t *testing.T) {
 		{ecsOnly.handle, ej, []string{"changes", "propose", "ecs worker restart\nkube api restart"}},
 		{kubeOnly.handle, kj, []string{"ecs", "describe-services", "--cluster", "demo", "--services", "worker"}},
 		{ecsOnly.handle, ej, []string{"kubectl", "get", "deployments"}},
-		{b.Tracked, testfixture.ScopedJournal(t, home, "", b.Scope.Rules("session")), []string{"changes", "propose", "ecs worker restart"}},
+		{b.Handle, testfixture.ScopedJournal(t, home, "", b.Scope.Rules("session")), []string{"changes", "propose", "ecs worker restart"}},
 		{kubeHandler(k, ctx), testfixture.ScopedJournal(t, home, "kubectl", k.Grant.Rules("session")), []string{"changes", "propose", "kube api restart"}},
 	} {
 		if _, err := tc.handle(tc.args, tc.journal); !errors.Is(err, policy.ErrDenied) {

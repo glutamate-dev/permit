@@ -107,6 +107,9 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 		}
 		return
 	}
+	if c.accessKey(k, h) {
+		return
+	}
 	if c.page == setupPage {
 		fields := 4
 		if c.project != nil {
@@ -120,6 +123,9 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 					c.page, c.pos = reuse, 0
 					return
 				}
+			}
+			if c.leaveSetup() {
+				return
 			}
 			if c.setupOnly || c.Scope.Profile == "" {
 				c.quit = true
@@ -178,7 +184,7 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 	if key == tcell.KeyEscape || r == 'q' {
 		switch c.page {
 		case reuse:
-			c.quit = true
+			c.quit = !c.leaveSetup()
 		case browse:
 			if r == 'q' {
 				c.quit = true
@@ -202,7 +208,7 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 			c.scroll, c.offset = 0, 0
 			c.lines = nil
 		default:
-			c.page = browse
+			c.page = c.base()
 			c.lines = nil
 			c.scroll = 0
 		}
@@ -283,6 +289,8 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 		case 'a':
 			c.page = history
 			c.scroll = 0
+		case 'p':
+			c.openAccess()
 		case 'l':
 			c.page = launch
 			c.scroll = 0

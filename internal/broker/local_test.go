@@ -78,7 +78,7 @@ func TestSessionTransport(t *testing.T) {
 	b := AWS{testfixture.Scope, testfixture.Read}
 	done := make(chan struct{})
 	journal := testfixture.Journal(t, t.TempDir())
-	go func() { defer close(done); requestHandler(b.Tracked).serve(ctx, dir, &log, journal) }()
+	go func() { defer close(done); requestHandler(b.Handle).serve(ctx, dir, &log, journal) }()
 	var wg sync.WaitGroup
 	for _, line := range []string{"sts get-caller-identity", "ecs list-clusters", "ecs list-services --cluster demo", "ecs describe-services --cluster demo --services api", "secret operation"} {
 		wg.Add(1)
@@ -125,7 +125,7 @@ func TestMalformedAndStaleRequests(t *testing.T) {
 		if err = os.WriteFile(file, input, 0600); err != nil {
 			t.Fatal(err)
 		}
-		requestHandler(b.Tracked).server(io.Discard, nil).Process(dir, name)
+		requestHandler(b.Handle).server(io.Discard, nil).Process(dir, name)
 		data, err := os.ReadFile(file + ".reply")
 		if err != nil || !strings.Contains(string(data), "expired") {
 			t.Fatal(err, string(data))

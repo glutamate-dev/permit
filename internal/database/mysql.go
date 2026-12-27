@@ -13,7 +13,7 @@ const mysqlUsage = `On the host, save once from a checkout with a pinned AWS rol
   permit mysql list
   permit mysql show NAME
   permit mysql revoke NAME
-  permit mysql run NAME codex|claude|sh [agent options] [task]
+  permit access on mysql [--grant NAME]
 Use --instance for RDS MySQL or --cluster for the Aurora MySQL reader endpoint.
 Repeat --table to approve more relations. Each selected column may reach the model.
 

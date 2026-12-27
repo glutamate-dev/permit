@@ -37,6 +37,7 @@ type Review struct {
 	Current  policy.Snapshot
 	Project  bool
 	dir      string
+	digest   string // the saved approval, including its private configuration
 }
 
 func (r Review) Changed() bool {
@@ -79,7 +80,7 @@ func decodeApproval(raw []byte, target selection, source string) (Review, error)
 		len(a.Configuration) > 65536 || bounded.DecodeJSON(a.Configuration, target) != nil {
 		return Review{}, policy.ErrGrant
 	}
-	return Review{Accepted: a.Accepted, Current: target.Rules(source), Project: a.Project}, nil
+	return Review{Accepted: a.Accepted, Current: target.Rules(source), Project: a.Project, digest: a.Digest}, nil
 }
 
 const maxApproval = 256 << 10
@@ -178,6 +179,12 @@ func ReviewCheckout(home, cwd string) (aws.Scope, Review, error) {
 		if !errors.Is(err, ErrNoSettings) {
 			review.dir = dir
 			return s, review, err
+		}
+		// Permissions and scope always come from the same directory.
+		if _, err := os.Lstat(accessPath(home, dir)); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return aws.Scope{}, Review{}, err
 		}
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 			break

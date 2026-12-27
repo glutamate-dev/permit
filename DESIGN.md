@@ -1,4 +1,4 @@
-# Permit decisions · 2026-12-23
+# Permit decisions · 2026-12-27
 
 Help developers understand, approve and audit what coding agents do.
 Optimize the maintainer's own daily use of Claude Code and Codex CLI on
@@ -40,8 +40,8 @@ request flow and change state machine.
    and relevant state. Return pending decisions without blocking unrelated
    work. Distinguish final refusals from retryable decisions. Provide reasons,
    constraints and optional developer feedback. Limit infrastructure writes
-   to explicit change sessions and require separate host approval for every
-   plan. A Git grant is the exception. It approves fast-forward pushes to
+   to proposals that the operator switched on and require separate host
+   approval for every plan. A Git grant is the exception. It approves fast-forward pushes to
    named branches in advance, because a push is additive and reviewable.
 
 Later goals include estimating provisioning, recurring and usage costs,
@@ -96,7 +96,7 @@ outside this record. The local writer prunes closed sessions on startup
 using the proposed age and size defaults. Same-user tamper resistance,
 configurable retention and independent evidence remain open.
 
-[Change sessions](README.md#approved-change-sets-on-macos) accept bounded
+[Change proposals](README.md#approved-change-sets-on-macos) accept bounded
 scale, restart and version proposals for Kubernetes Deployments and ECS
 services. One operator decision covers the ordered set across providers.
 The host holds an immutable plan in memory and publishes a private preview.
@@ -115,7 +115,7 @@ Uncertain replies, conflicting observations and verification timeouts stop
 the set. Manual recovery requires a fresh host review of live targets and
 the original plan retained alongside the session history.
 
-[Git sessions](README.md#git-on-macos) publish one repository through the
+[Brokered Git](README.md#git-on-macos) publishes one repository through the
 host. The idea follows [gitbroker](https://github.com/paullewis-borman/gitbroker),
 which runs Git in the agent's working copy. Permit avoids that because hooks
 and config there can name programs that would run outside the sandbox. Commits
@@ -200,7 +200,7 @@ Both text and JSON identify the rule, revision, source, condition, scope and
 next step. A permitted request can still fail a live identity, access or
 state check. The preview creates no activity record.
 
-For example, consider an ECS change session pinned to `staging`. An agent
+For example, consider a session with ECS proposals pinned to `staging`. An agent
 proposes `ecs worker desired=3`. Offline, `changes.propose` returns `review`,
 the rollout and recovery revisions, `host_approval` and
 `check_recovery_to_zero`. Only a live inspection can reveal that the service
@@ -214,10 +214,26 @@ to follow the recorded decision, plan, acceptance, readiness and any
 recovery. Retain the original references and reason even if a future
 built-in catalog changes. Keep rejected arguments and raw results private.
 
-In an ordinary AWS read session the agent can inspect the service and
-cannot propose this change. Direct `aws ecs update-service` calls are
-blocked in both sessions. Permission to propose, operator approval and
+With proposals switched off the agent can inspect the service and cannot
+propose this change. Direct `aws ecs update-service` calls are always blocked. Permission to propose, operator approval and
 verified execution must remain distinguishable in every view.
+
+### One session with live switches
+
+A session is not tied to one provider. The operator keeps
+[switches per checkout](README.md#choose-what-agents-may-do) for capabilities
+and single rules, and the broker resolves them for every request.
+
+- Fewer choices at launch must not mean fewer decisions about access. Switches
+  name what they expose, and sensitive ones need a confirmation. Approval of
+  each change plan stays separate.
+- Switches live outside the tree and only the host can write them. They pin the
+  accepted grant and can only narrow a project's approved maximum.
+- The sandbox is fixed at launch, so it always protects what any provider could
+  need. The cost is that direct `gh`, SSH and hook installation stop working.
+- History records each change of access before the first decision under it.
+- Combining sensitive reads with a way out is the main new risk. Permit warns
+  and leaves the choice to the operator.
 
 ### Composing permissions
 
@@ -306,7 +322,7 @@ deliberately untrusted proposal for teams.
 - Later, let a project request named tasks across providers. Resolve each
   against host-selected grants. Show missing capabilities and conflicting
   pins before launch. Intersect applicable limits and carry denials across
-  every dependency. Never pick a profile, enable a write session or approve
+  every dependency. Never pick a profile, switch on proposals or approve
   a plan by matching a name in a checkout.
 
 ### Using a credential without disclosing it

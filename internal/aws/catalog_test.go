@@ -41,7 +41,7 @@ func TestCatalog(t *testing.T) {
 			if len(op.Fields) == 0 {
 				t.Fatal("empty projection")
 			}
-			e := access.Explain((access.Grants{AWS: &testfixture.Scope}).Compile(args, "checkout"))
+			e := access.Explain((access.Grants{AWS: &testfixture.Scope}).Compile(append([]string{"aws"}, args...), "checkout"))
 			if e.Effect != "allow" || e.Action != key || !slices.Equal(e.Actions, []string{op.IAM}) || !slices.Equal(e.Fields, op.Fields) {
 				t.Fatal("preview differs from the catalog", e)
 			}

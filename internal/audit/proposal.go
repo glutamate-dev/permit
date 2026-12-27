@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"cmp"
 	"os"
 	"slices"
 
@@ -20,7 +21,7 @@ type proposalTrace struct {
 func (s *SessionSummary) linkProposal(e Event) error {
 	p := s.proposals[e.Request]
 	if d := e.Decision; d != nil && d.Effect == policy.Review && d.Action == "changes propose" {
-		if p != nil || s.Provider != "changes" {
+		if p != nil || s.Provider != "changes" && s.Provider != "session" {
 			return ErrHistory
 		}
 		s.proposals[e.Request] = &proposalTrace{decision: *d}
@@ -65,11 +66,12 @@ func (s *SessionSummary) linkProposal(e Event) error {
 // an uninterrupted chain of validated transitions through the last write.
 func Replay(f *os.File, plan changes.Plan) (changes.Progress, error) {
 	s, _, err := summarize(f, false, "", "")
-	if err != nil || s.State == "incomplete" || s.Effective == nil || s.Effective.Digest != plan.PolicyDigest {
+	if err != nil || s.State == "incomplete" {
 		return changes.Progress{}, ErrHistory
 	}
 	p := s.proposals[plan.Request]
 	if p == nil || !p.submitted || p.id != plan.ID || p.decision.Ref != plan.Rule ||
+		p.decision.PolicyDigest != cmp.Or(plan.AccessDigest, plan.PolicyDigest) ||
 		!slices.Equal(p.decision.Strategies, plan.Strategies) || len(p.inspections) != len(plan.Steps) {
 		return changes.Progress{}, ErrHistory
 	}

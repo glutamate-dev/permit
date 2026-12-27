@@ -168,6 +168,49 @@ func (s Scope) PinECS(cluster string) (Scope, error) {
 	return s, nil
 }
 
+// Without adds operator exclusions. Other rule IDs do not apply here.
+func (s Scope) Without(ids []string) Scope {
+	denied := s.exclusions()
+	for _, id := range ids {
+		next := s
+		next.Deny = id
+		if strings.HasPrefix(id, "aws.") && next.validSelection() && !slices.Contains(denied, id) {
+			denied = append(denied, id)
+		}
+	}
+	s.Deny = strings.Join(denied, ",")
+	return s
+}
+
+// Including lifts an exclusion or selects the wider preset for one rule. It
+// also returns every rule that this newly exposes.
+func (s Scope) Including(id string) (Scope, []string) {
+	next := s
+	next.Deny = strings.Join(slices.DeleteFunc(s.exclusions(), func(v string) bool { return v == id }), ",")
+	if _, ok := next.Rules("checkout").Lookup(id); !ok {
+		next.Preset = Metadata
+	}
+	var added []string
+	before := s.Rules("checkout")
+	for _, r := range next.Rules("checkout").Rules {
+		if _, ok := before.Lookup(r.ID); !ok {
+			added = append(added, r.ID)
+		}
+	}
+	return next, added
+}
+
+// ForChanges keeps only what a plan depends on. The inspection reads are
+// mandatory, so later toggles of unrelated reads cannot make a plan stale.
+func (s Scope) ForChanges(cluster string) (Scope, error) {
+	s, err := s.PinECS(cluster)
+	if err != nil {
+		return Scope{}, err
+	}
+	s.Preset, s.Deny = Diagnostics, ""
+	return s, nil
+}
+
 // Within reports whether a proposed AWS selection stays inside an approved
 // scope. Check pins separately because the same operation can target more
 // clusters. Keep explicit exclusions even when a preset currently hides them.

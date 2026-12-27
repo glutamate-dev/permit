@@ -12,6 +12,7 @@ import (
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/broker/internal/awscli"
+	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
@@ -35,9 +36,10 @@ func openAWS(ctx context.Context, home string, s aws.Scope) (AWS, error) {
 // durable broker path as a read issued from an agent or the CLI.
 func PrepareRead(home string, s aws.Scope, args []string, j *audit.Journal) (policy.Decision, func(context.Context) ([]byte, error)) {
 	grants := access.Grants{AWS: &s}
-	r := grants.Compile(args, "checkout")
+	r := grants.Compile(append([]string{"aws"}, args...), "checkout")
 	return r.Decision, func(ctx context.Context) ([]byte, error) {
-		return (binding{ctx: ctx, home: home, grants: grants}).run(r, j)
+		c := &clients{ctx: ctx, home: home}
+		return call{binding: binding{ctx: ctx, clients: c}, Request: r, grants: grants}.run(j)
 	}
 }
 
@@ -76,4 +78,18 @@ func VerifyIdentity(ctx context.Context, home string, s aws.Scope) (aws.Role, er
 		return aws.Role{}, err
 	}
 	return b.verifyIdentity()
+}
+
+// SaveGrant runs the same checks as the save command of each provider.
+func SaveGrant(kind, home, cwd, name string, args []string, w io.Writer) error {
+	args = append([]string{"save", name}, args...)
+	switch kind {
+	case "kubectl":
+		return KubeHost(home, cwd, args, w)
+	case "git":
+		return GitHost(home, cwd, args, w)
+	case "mysql", "redshift":
+		return DatabaseHost(database.Kind(kind), home, cwd, args, w)
+	}
+	return policy.ErrGrant
 }

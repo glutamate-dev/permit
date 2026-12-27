@@ -3,6 +3,8 @@
 package access
 
 import (
+	"slices"
+
 	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/database"
@@ -11,35 +13,78 @@ import (
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
-// Grants is selected on the host. Changes is true only for the explicit
-// change launcher. The client cannot provide or switch these grants.
+// Grants is selected on the host. Providers are independent of each other.
+// The client cannot provide or switch these grants.
 type Grants struct {
 	AWS        *aws.Scope
 	Kubernetes *kube.Grant
-	Database   *database.Grant
+	MySQL      *database.Grant
+	Redshift   *database.Grant
 	Git        *git.Grant
-	Changes    bool
+	// Proposals need a grant for the same platform. ChangeECS names the one
+	// cluster that a plan may target.
+	ChangeKube   bool
+	ChangeECS    string
+	ChangeStatus bool
+	// Off lists rule IDs that the operator disabled.
+	Off []string
+	// Unavailable explains why a provider that is switched on cannot be
+	// used. The hints are static host text and may reach the client.
+	Unavailable map[string]string
 }
 
-// A change session is the one supported combination. Ambiguous authority
-// or a partially initialized provider must never fall back to another grant.
-func (g Grants) valid() bool {
-	switch {
-	case g.Database != nil:
-		return g.Database.Pinned() && g.Git == nil && g.Kubernetes == nil && g.AWS == nil && !g.Changes
-	case g.Git != nil:
-		return g.Git.Valid() && g.Kubernetes == nil && g.AWS == nil && !g.Changes
-	case g.Kubernetes != nil && !g.Kubernetes.Valid(), g.AWS != nil && g.AWS.ValidateLocal() != nil:
-		return false
-	case g.Changes:
-		return g.AWS != nil && g.AWS.CanPropose() || g.AWS == nil && g.Kubernetes != nil
-	default:
-		return (g.AWS != nil) != (g.Kubernetes != nil)
+// Database returns the slot for one kind of database grant.
+func (g Grants) Database(k database.Kind) *database.Grant {
+	if k == database.MySQL {
+		return g.MySQL
 	}
+	return g.Redshift
 }
 
-func outside(args []string, source string) Request {
-	d := policy.Decide(policy.Builtin("policy.scope", 1), ActionName(args), "policy.scope", "", policy.Denied("Operation outside this session"))
+// WithDatabase places a grant in the slot for its kind.
+func (g Grants) WithDatabase(d *database.Grant) Grants {
+	if d.Kind() == database.MySQL {
+		g.MySQL = d
+	} else {
+		g.Redshift = d
+	}
+	return g
+}
+
+func (g Grants) proposals() bool { return g.ChangeKube || g.ChangeECS != "" }
+
+// A partially initialized provider or a proposal without its platform
+// invalidates the whole set. It must never fall back to another grant.
+func (g Grants) valid() bool {
+	if g.AWS != nil && g.AWS.ValidateLocal() != nil || g.Kubernetes != nil && !g.Kubernetes.Valid() || g.Git != nil && !g.Git.Valid() ||
+		g.MySQL != nil && (!g.MySQL.Pinned() || g.MySQL.Kind() != database.MySQL) ||
+		g.Redshift != nil && (!g.Redshift.Pinned() || g.Redshift.Kind() != database.Redshift) || g.ChangeKube && g.Kubernetes == nil {
+		return false
+	}
+	if g.ChangeECS != "" {
+		if g.AWS == nil {
+			return false
+		}
+		if _, err := g.AWS.PinECS(g.ChangeECS); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+var labels = map[string]string{"aws": "AWS", "kubectl": "Kubernetes", "mysql": "MySQL", "redshift": "Redshift", "git": "Git", "changes": "Change proposals"}
+
+func (g Grants) outside(args []string, source string) Request {
+	condition, err := "policy.scope", policy.Denied("Operation outside this session")
+	if len(args) > 0 {
+		name, known := labels[args[0]]
+		if hint := g.Unavailable[args[0]]; hint != "" {
+			condition, err = "grant.changed", policy.ScopeError(hint)
+		} else if known {
+			err = policy.Denied(name + " access is switched off for this checkout. Only the operator can enable it with permit access")
+		}
+	}
+	d := policy.Decide(policy.Builtin("policy.scope", 1), ActionName(args), condition, "", err)
 	d.Scope = &policy.Scope{Source: source}
 	return Request{Decision: d}
 }
@@ -48,21 +93,63 @@ func (g Grants) Rules(source string) policy.Snapshot {
 	if !g.valid() {
 		return policy.Effective(policy.Scope{Source: source})
 	}
-	if g.Database != nil {
-		return g.Database.Rules(source)
+	parts := map[string]policy.Snapshot{}
+	if g.AWS != nil {
+		parts["aws"] = g.AWS.Rules(source)
+	}
+	if g.Kubernetes != nil {
+		parts["kubectl"] = g.Kubernetes.Rules(source)
+	}
+	for _, d := range []*database.Grant{g.MySQL, g.Redshift} {
+		if d != nil {
+			parts[string(d.Kind())] = d.Rules(source)
+		}
 	}
 	if g.Git != nil {
-		return g.Git.Rules(source)
+		parts["git"] = g.Git.Rules(source)
 	}
-	if !g.Changes {
-		if g.Kubernetes != nil {
-			return g.Kubernetes.Rules(source)
+	var platforms []string
+	if g.proposals() {
+		target := policy.Scope{Source: source, Cluster: g.ChangeECS}
+		if g.ChangeKube {
+			platforms = append(platforms, "kube")
+			target.Namespace, target.Grant = g.Kubernetes.Namespace, g.Kubernetes.Name
 		}
-		if g.AWS != nil {
-			return g.AWS.Rules(source)
+		if g.ChangeECS != "" {
+			platforms = append(platforms, "ecs")
 		}
+		parts["changes"] = policy.Effective(target)
 	}
-	return changes.SessionRules(g.AWS, g.Kubernetes, source)
+	rules := changes.Rules(platforms...)
+	if g.ChangeStatus && len(rules) == 0 {
+		rules = append(rules, changes.StatusRule())
+	}
+	scope := policy.Scope{Source: source}
+	var scopes map[string]policy.Scope
+	var excluded []string
+	for name, part := range parts {
+		if len(parts) == 1 {
+			scope = part.Scope
+		} else {
+			if scopes == nil {
+				scopes = map[string]policy.Scope{}
+			}
+			scopes[name] = part.Scope
+		}
+		rules = append(rules, part.Rules...)
+		excluded = append(excluded, part.Excluded...)
+	}
+	rules = slices.DeleteFunc(rules, func(r policy.Rule) bool {
+		if off := slices.Contains(g.Off, r.ID); off {
+			excluded = append(excluded, r.ID)
+			return true
+		}
+		return false
+	})
+	snapshot := policy.Effective(scope, rules...)
+	slices.Sort(excluded)
+	snapshot.Excluded, snapshot.Scopes = slices.Compact(excluded), scopes
+	return snapshot
 }
 
 // Request is ephemeral. Only the decision, approved identifiers and
@@ -75,14 +162,24 @@ type Request struct {
 	AWS       *aws.Read
 	Kube      *kube.Request
 	Query     *database.Query
+	Database  *database.Grant
 	Git       *git.Request
 	Proposal  []changes.Spec
 	ChangeID  string
 }
 
+// Compile takes the provider name as the first word. An AWS service can
+// share its name with another provider, so there is no default.
 func (g Grants) Compile(args []string, source string) Request {
 	s := g.Rules(source)
-	return g.compile(args, s).bind(s)
+	return g.compile(args, s, false).bind(s)
+}
+
+// Preview differs only for Git, where a live request also carries the
+// checkout path and commit.
+func (g Grants) Preview(args []string, source string) Request {
+	s := g.Rules(source)
+	return g.compile(args, s, true).bind(s)
 }
 
 // Even a successful provider parse needs an exact match in the effective
@@ -94,89 +191,57 @@ func (r Request) bind(s policy.Snapshot) Request {
 	}
 	rule, ok := s.Lookup(r.Decision.ID)
 	if !ok || rule.Ref != r.Decision.Ref || rule.Action != r.Decision.Action || rule.Effect != r.Decision.Effect {
-		d := policy.Decide(policy.Builtin("policy.scope", 1), r.Decision.Action, "policy.scope", "", policy.ScopeError("No matching permission in the selected grant"))
-		d.Scope, d.PolicyDigest = &s.Scope, r.Decision.PolicyDigest
+		hint := "No matching permission in the selected grant"
+		if slices.Contains(s.Excluded, r.Decision.ID) {
+			hint = "Switched off by the operator. Only they can enable it with permit access"
+		}
+		d := policy.Decide(policy.Builtin("policy.scope", 1), r.Decision.Action, "policy.scope", "", policy.ScopeError(hint))
+		d.Scope, d.PolicyDigest = r.Decision.Scope, r.Decision.PolicyDigest
+		if d.Scope == nil {
+			d.Scope = &s.Scope
+		}
 		return Request{Decision: d}
 	}
 	r.rule = rule
 	return r
 }
 
-func (g Grants) compile(args []string, s policy.Snapshot) Request {
+func (g Grants) compile(args []string, s policy.Snapshot, preview bool) Request {
 	source := s.Scope.Source
-	if !g.valid() {
-		return outside(args, source)
+	if !g.valid() || len(args) == 0 {
+		return g.outside(args, source)
 	}
 	var r Request
-	switch {
-	case g.Database != nil:
-		query, d := g.Database.Compile(args, source)
-		r.Decision, r.Query = d, &query
+	switch provider := args[0]; {
+	case provider == "aws" && g.AWS != nil:
+		op, d := g.AWS.Compile(args[1:], source)
+		r.Decision, r.AWS, r.Requested = d, &op, op.Requested
+	case provider == "kubectl" && g.Kubernetes != nil:
+		op, d := g.Kubernetes.Compile(args, source)
+		r.Decision, r.Kube, r.Requested = d, &op, op.Requested()
+	case provider == "mysql" && g.MySQL != nil, provider == "redshift" && g.Redshift != nil:
+		grant := g.Database(database.Kind(provider))
+		query, d := grant.Compile(args, source)
+		r.Decision, r.Query, r.Database = d, &query, grant
 		if query.Relation != "" {
 			r.Requested = []policy.Resource{{Kind: "relation", Name: query.Relation}}
 		}
-	case g.Git != nil:
+	case provider == "git" && g.Git != nil && preview:
+		r.Decision = g.Git.Preview(args, source)
+	case provider == "git" && g.Git != nil:
 		op, d := g.Git.Compile(args, source)
 		r.Decision, r.Git = d, &op
 		if op.Verb == "push" {
 			r.Requested = []policy.Resource{{Kind: "branch", Name: op.Branch}}
 		}
-	case g.Kubernetes != nil && (!g.Changes || len(args) > 0 && args[0] == "kubectl"):
-		op, d := g.Kubernetes.Compile(args, source)
-		r.Decision, r.Kube, r.Requested = d, &op, op.Requested()
-	case g.Changes && len(args) > 0 && args[0] == "changes":
+	case provider == "changes" && (g.proposals() || g.ChangeStatus && len(args) > 1 && args[1] == "status"):
+		s.Scope = s.ScopeOf("changes")
 		r.Proposal, r.Decision = changes.Compile(s, args)
 		if r.Decision.Effect == policy.Allow && r.Decision.Action == "changes status" {
 			r.ChangeID = args[2]
 		}
-	case g.AWS != nil:
-		op, d := g.AWS.Compile(args, source)
-		if g.Changes && !aws.ChangeRead(d.Action) {
-			d = policy.Decide(policy.Builtin("changes.read", 1), d.Action, "changes.read", "", policy.Denied("Only ECS service reads are enabled in this change session"))
-			scope := g.AWS.PreviewScope(source)
-			d.Scope = &scope
-			op = aws.Read{}
-		}
-		r.Decision, r.AWS, r.Requested = d, &op, op.Requested
 	default:
-		return outside(args, source)
+		return g.outside(args, source)
 	}
 	return r
-}
-
-// Guard is applied when a saved grant has been revoked or no longer
-// matches the host binding. No proposed targets survive this denial.
-func (r Request) Guard(err error) Request {
-	if err == nil {
-		return r
-	}
-	d := policy.Decide(r.Decision.Ref, r.Decision.Action, "grant.changed", "", err)
-	d.Scope, d.PolicyDigest = r.Decision.Scope, r.Decision.PolicyDigest
-	return Request{Decision: d}
-}
-
-func (g Grants) Preview(args []string, source string) Request {
-	s := g.Rules(source)
-	return g.preview(args, s).bind(s)
-}
-
-func (g Grants) preview(args []string, s policy.Snapshot) Request {
-	source := s.Scope.Source
-	if !g.valid() || len(args) == 0 {
-		return outside(args, source)
-	}
-	switch {
-	case args[0] == "aws":
-		if g.AWS != nil {
-			return g.compile(args[1:], s)
-		}
-		return outside(args[1:], source)
-	case args[0] == "git" && g.Git != nil:
-		return Request{Decision: g.Git.Preview(args, source)}
-	case args[0] == "changes" && g.Changes,
-		args[0] == "kubectl" && g.Kubernetes != nil,
-		g.Database != nil && args[0] == string(g.Database.Kind()):
-		return g.compile(args, s)
-	}
-	return outside(args, source)
 }

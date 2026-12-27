@@ -2,7 +2,8 @@
 
 Run Codex, Claude Code or Zsh on macOS with scoped reads and optional
 change proposals. A separate host process uses your login, checks each
-request and returns limited results. Choose a workflow per session.
+request and returns limited results. One session covers everything you
+[switch on](#choose-what-agents-may-do), and you can change that while it runs.
 
 - [Approved change sets](#approved-change-sets-on-macos) · Review one ordered
   plan for Kubernetes Deployments and ECS services while the agent keeps working.
@@ -41,7 +42,7 @@ brew install --HEAD glutamate-dev/permit/permit
 
 To pick up new commits, run `brew upgrade --fetch-HEAD glutamate-dev/permit/permit`.
 Homebrew handles Go at build time. Install kubectl for Kubernetes, AWS CLI
-v2 for AWS or database sessions, Git for Git sessions, and the corresponding
+v2 for AWS or databases, Git for pushes, and the corresponding
 agent for Codex or Claude Code.
 
 To build from a checkout with Go 1.24+, run `go install .` and put your Go
@@ -53,6 +54,53 @@ in place of `permit` below.
 history and recovery files stay untouched and are ignored. Finish outstanding
 reviews and recoveries with the original build before switching. Run setup
 again and recreate any named grants you still want.
+
+## Choose what agents may do
+
+Run `permit` in a checkout and press `p` for **Permissions**, or use the
+command. Launch with `permit codex`, `permit claude` or `permit sh`.
+
+```sh
+permit access                       # show the switches for this checkout
+permit access on kube git           # capabilities, with what they need
+permit access on kube.logs          # asks first, or add --yes
+permit access off aws.ecs.list-tasks git.push   # individual rules
+permit access reset                 # AWS reads only
+```
+
+| Capability | Uses | Also switches on |
+| --- | --- | --- |
+| `aws` | The [AWS scope](#start-in-a-new-repository) of the checkout | |
+| `kube`, `kube.logs` | A [Kubernetes grant](#kubernetes-on-macos) | `kube` for logs |
+| `mysql`, `redshift` | A [MySQL](#mysql-reads-on-macos) or [Redshift](#redshift-analytics-on-macos) grant | |
+| `git` | A [Git grant](#git-on-macos) of this checkout. `git.fetch` and `git.push` are separate rules | |
+| `changes.kube`, `changes.ecs` | [Change proposals](#approved-change-sets-on-macos) on the grant or scope above | `kube` or `aws` |
+
+- **Running sessions follow at their next request**, in both directions. The
+  agent gets a short notice. A request that is already authorized may finish.
+- One usable grant is selected automatically. With several, use `--grant NAME`
+  or pick one in the console. If there is none, the console opens a form.
+- Switching a capability off also switches off what depends on it.
+- Without saved switches, a checkout with an AWS scope allows AWS reads only.
+- Switches apply to the directory that holds them or the AWS scope, and to its
+  subdirectories up to the repository root.
+- A grant that you revoke and save again must be switched on again. A stale
+  grant disables only its own provider. Unreadable switches disable everything.
+- An AWS rule outside `ecs-diagnostics` can be switched on by itself. Permit
+  then saves the broader preset and leaves its other rules off. Rules
+  excluded by `.permit.json` stay locked.
+
+**Combining access adds risk.** An agent that can read logs or database rows
+and also push code could publish what it read. Claude Code keeps network access
+in every session. Permit warns about both combinations and does not block them.
+
+Only the host can change switches. Inside a session `permit access` is refused
+and the files are blocked. Explicit one-off scopes such as
+`permit local --profile …` ignore switches and allow only those AWS reads.
+
+The former `run` commands of `kubectl`, `mysql`, `redshift`, `git` and `changes`
+print the replacement. Older builds cannot read history written by this
+version. Existing scopes, grants, history and recovery records keep working.
 
 ## Review permissions
 
@@ -81,12 +129,10 @@ permit rules --json
 permit rules --diff
 permit rules --grant web kubectl
 permit rules --diff --grant reporting redshift
-permit rules --ecs staging --kubectl web changes
 ```
 
-On the host, `permit rules` uses the checkout. Use `--grant NAME` with
-`kubectl`, `mysql`, `redshift` or `git` for a named grant. For a change
-session select one or both platforms. Inside any mediated session, `rules`
+On the host, `permit rules` shows everything switched on for the checkout. Use `--grant NAME` with
+`kubectl`, `mysql`, `redshift` or `git` for a named grant. Inside any mediated session, `rules`
 uses the broker's active permissions and rejects scope overrides. Each
 entry includes a stable ID, revision, effect, limits and examples. The
 JSON snapshot includes a digest for comparison with explanations and history.
@@ -143,7 +189,7 @@ maximum and see whether approval is required (`requiresApproval` in JSON).
 Use `permit setup --project` to accept a new maximum. Reapprove
 a tighter file to make its restrictions permanent across branch switches.
 Use `permit rules --diff` to review installed rule upgrades. Open sessions
-keep the scope selected at launch.
+follow changes to the file and the approval at their next request.
 
 Version 1 requires `preset` (`ecs-diagnostics` or `aws-metadata`) and
 `cluster` (one name, `"*"` for all or `"-"` for listing only). The optional
@@ -173,21 +219,22 @@ outside the sandbox need separate protection.
 
 Launch from the directory where you want the agent to work. Bare `permit`
 opens the console on a terminal and prints help when piped. If this checkout
-has no AWS scope, the console opens the saved scope picker or setup form
-directly. You can exit with Esc before confirming any AWS access.
+has no AWS scope, the console opens Permissions. Switch on AWS there to open
+the saved scope picker or setup form. Esc leaves without granting access.
 
 ### Start in a new repository
 
 From the checkout root, run `permit codex`, `permit claude` or `permit sh`.
-In a terminal, these commands open setup if needed and start the session
-after you save. Use `permit setup` to configure access without launching.
+In a terminal, these commands open Permissions if nothing is configured.
+Press Space on what the agent needs, then `l` to start. AWS is optional.
+Use `permit setup` to configure the AWS scope without launching.
 
 Without a [project file](#share-an-aws-setup-draft), you can **reuse a
 standalone scope with one approval**.
 Use ↑/↓ to review saved scopes. Check the directory, profile, account,
 region, ECS limit, preset and role ID. Press `r` to read the rules and
 exclusions, then Esc to return. Press `y` to verify with STS. For a pinned
-role, a match saves a copy for this directory and continues. An account-only
+role, a match saves a copy for this directory. An account-only
 scope requires a second confirmation of the identity and pins the role if
 available. Press `n` for fresh setup or Esc to cancel from the reuse screen.
 
@@ -272,9 +319,8 @@ permit doctor
 ### Preview an AWS request offline
 
 Put `permit explain` before an `aws` request to see which rule decides it.
-On the host, Permit uses the nearest saved checkout scope. Inside an ordinary
-AWS read session the local broker uses that session's scope, including any
-one-off settings. Use `--json` for agent feedback.
+On the host, Permit uses the saved switches and scope. Inside a session the
+local broker uses its current access, including any one-off settings. Use `--json` for agent feedback.
 
 ```sh
 permit explain aws ecs list-services --cluster staging
@@ -321,8 +367,8 @@ session stops the preview.
 
 ### Preview other providers
 
-Select a saved grant on the host. Pass SQL and change proposals on stdin.
-Inside a matching session omit the host selectors.
+The switches of the checkout apply. Add `--grant NAME` on the host to preview
+one saved grant instead. Pass SQL and change proposals on stdin.
 
 ```sh
 permit explain --grant web kubectl get deployments
@@ -330,7 +376,7 @@ permit explain --grant site git push origin agent/docs
 echo 'SELECT count(*) FROM orders' | permit explain --grant shop mysql query
 echo 'SELECT count(*) FROM reports.orders' | permit explain --grant reporting redshift query
 printf 'kube api replicas=3\necs worker desired=0\n' |
-  permit explain --json --kubectl web --ecs staging changes propose
+  permit explain --json changes propose
 ```
 
 Git preview checks the selected remote and destination branch. Pushes still
@@ -358,7 +404,7 @@ For future shells, copy the two printed function definitions into your
 Regenerate them if that path changes. Permit leaves startup files alone.
 
 The functions route every invocation in that shell through Permit.
-Bare interactive launches offer setup when no scope exists. Noninteractive
+Bare interactive launches open Permissions when nothing is configured. Noninteractive
 launches and calls with tasks or options still require prior setup. Cancellation,
 invalid settings and launch failures stop without starting a bare agent. Plain
 `--version` and `--help` use the sandbox without AWS or a saved scope.
@@ -385,6 +431,7 @@ system prompt. No agent configuration files are edited by Permit.
 | Enter | Edit the selected example. Enter again runs it |
 | `:` | Type an AWS read directly. No shell, pipes or quoting |
 | ← → | Pan across long JSON lines |
+| `p` | Permissions. Space switches, Enter shows the rules, `g` picks a grant, `s` edits the AWS scope |
 | `l` | Launch an agent or Zsh. Exit the child to resume the console |
 | `a` then `h` | Review up to 200 in-memory events, then open saved sessions |
 | `t` / `r` in saved sessions | Toggle individual events or totals / refresh |
@@ -407,14 +454,14 @@ permit local claude
 permit local sh
 ```
 
-The launcher prepends a temporary directory to PATH with an `aws` executable
-pointing to Permit. Both agents get its absolute path for shells that reset
+The launcher prepends a temporary directory to PATH with `aws`, `kubectl`,
+`git` and `permit` executables pointing to Permit. Both agents get its absolute path for shells that reset
 PATH. Exit stops the broker. Ordinary sessions outside Permit are unchanged.
 Respect agent approval prompts. No permissions are auto-approved by Permit.
 
 - `aws help`, `aws ecs help` and `aws ecs describe-services help` show the
-  catalog, syntax and fields. In a clean environment help can show the full
-  catalog. The host enforces the active scope on every read.
+  syntax and fields of the reads that are switched on. The host enforces the
+  current access on every read.
 - The full `aws-metadata` catalog covers 72 operations including ECS, EKS, EC2 networking, load balancers,
   RDS, CloudFormation, Lambda and S3 bucket inventory. Use one value per
   option except `ecs describe-services --services`, which accepts 1–10
@@ -486,7 +533,8 @@ effective rule references and policy digest. The broker syncs its decision
 before dispatch and the outcome before releasing data. A read counts once
 even when it needs multiple identity checks or service calls. The event view
 identifies the calls separately. Partial results, incomplete files and
-missing outcomes are visible. An interrupted write needs a live check.
+missing outcomes are visible. An `access changed` event records the new rules
+before the first decision under them. An interrupted write needs a live check.
 
 **Resource names can be sensitive.** The detailed view distinguishes
 approved request targets from names returned in projected data. It can show
@@ -521,19 +569,22 @@ Mac and has no independent integrity guarantee.
 
 ### Local trust boundary
 
-Ordinary AWS read sessions with Claude and Codex start without an STS check.
-If your AWS login expires,
+Sessions start without an STS check. If your AWS login expires,
 you can keep working and sign in again on the host without restarting the
 agent. The host constructs AWS CLI arguments from the allowlist and checks
-STS before each live service call and at live Zsh startup. STS and the service CLI
-run separately. Trust the installed CLI, profile, credential helpers, history
+STS before each live service call. STS and the service CLI run separately. Trust the installed CLI, profile, credential helpers, history
 settings and stability of the host environment. Host responses can contain
 sensitive fields such as Lambda environment variables and ECS task definitions.
 Only share approved metadata with your agent and model provider.
 
-The launcher strips AWS environment settings, disables default credential
-files and asks the sandbox to block the AWS directory, known credential
-symlinks, Permit settings and known host AWS executables. Codex uses a
+**Every session has the same protection**, whatever is switched on, because
+sandbox rules cannot change after launch. The launcher strips AWS, Kubernetes,
+database, Git and SSH environment settings. The sandbox blocks the AWS directory
+and known credential symlinks, `~/.kube` and the files of saved Kubernetes
+grants, `~/.ssh`, `~/.gnupg`, `~/.config/gh`, stored Git credentials, known
+database password files, Permit settings and the host AWS and kubectl programs.
+In a standard checkout Git hooks and `.git/config` are read-only. A Kubernetes
+grant with new files outside those locations needs a new session. Codex uses a
 temporary workspace-write permission profile with shell network and escalation
 disabled. Zsh uses macOS `sandbox-exec` with network access denied. Claude
 uses the same file restrictions and retains network access for the model.
@@ -549,6 +600,8 @@ your home directory, its parents or those tool directories. As a result,
 these fail inside a session.
 
 - `brew install`, global tool installs and agent self-updates
+- `gh`, direct pushes over SSH, and hook installers such as husky. Switch on
+  `git` to push through the host
 - Browser logins. Sign in to the agent before starting Permit
 - Writes to other repositories, and commits from a linked Git worktree whose
   main repository is elsewhere
@@ -584,28 +637,29 @@ See the [design](DESIGN.md), [roadmap](ROADMAP.md) and [local observer](#inspect
 
 ## Approved change sets on macOS
 
-Only `permit changes run` enables proposals. Ordinary sessions remain
-read-only. Even in a change session, the proxies refuse direct writes such
+Proposals are off until you switch them on. The proxies always refuse direct writes such
 as `kubectl patch` and `aws ecs update-service`. The host broker performs
 approved writes using your existing login. **Approval starts real changes.**
 
-### Start a session
+### Switch on proposals
 
 Choose either platform or both. Reuse a [Kubernetes grant](#kubernetes-on-macos)
 and a [saved AWS scope](#start-in-a-new-repository) as needed. For ECS, the
 checkout must have a pinned assumed role and permit the specific cluster,
 `ecs describe-services` and `ecs describe-task-definition`.
-An all-clusters scope can be narrowed at launch. Listing-only access cannot.
+With an all-clusters scope, name the one cluster that proposals may change.
+Listing-only access cannot be used.
 Replace the example names with yours.
 
 ```sh
-permit changes run --kubectl web --ecs staging codex
+permit access on changes.kube changes.ecs --cluster staging
+permit codex
 ```
 
-For just one platform, use `permit changes run --kubectl web claude` or
-`permit changes run --ecs staging sh`. The agent can use the grant's
-Kubernetes reads and the selected ECS cluster's `list-services`,
-`describe-services` and `service-status` reads.
+Each plan still needs your separate approval. Switching proposals off cancels
+pending sets. **A set that already started finishes**, including its rollback,
+because stopping midway could leave a partial rollout. Revoking the
+Kubernetes grant or changing the AWS scope still stops it.
 
 ### Propose from inside the session
 
@@ -765,7 +819,7 @@ No command can restore a changed or replaced target by force.
 
 The [local trust boundary](#local-trust-boundary) applies. Pending reviews
 and decisions live in the protected Permit directory. They are removed at
-completion or normal exit. New change sessions prune abandoned reviews
+completion or normal exit. New sessions prune abandoned reviews
 after an interruption. Before writing, Permit keeps the approved plan
 privately beside its session journal for up to 30 days, subject to the 1 GiB
 history budget. It includes the workspace, grant or AWS scope, previous and
@@ -788,13 +842,13 @@ Save a grant for one repository and the branches an agent may push. **The
 grant pre-approves eligible fast-forward pushes to those branches.** Your
 Git login and signing key stay on the host.
 
-Run both commands from the root of the checkout. Review the printed URL,
+Run these commands from the root of the checkout. Review the printed URL,
 identity and key, because an earlier session could have edited `.git/config`.
 
 ```sh
 permit git save site --branch 'agent/*'
-permit git run site claude
-# Or use permit git run site codex or permit git run site sh
+permit access on git
+permit claude
 ```
 
 Repeat `--branch` for up to eight names or `prefix/*` patterns. Use `--remote`
@@ -849,7 +903,7 @@ before pushing again.
   Git credentials, the SSH agent and the macOS keychain helper for Git. `gh`
   is unavailable. Claude keeps network and keychain access, so review the
   [local trust boundary](#local-trust-boundary) for other credentials.
-- In these sessions Codex can write to `.git`. For every launcher, hooks,
+- In a standard checkout Codex can write to `.git`. For every launcher, hooks,
   config and submodule data in `.git` stay read-only because your own Git
   commands could run programs named there.
 - Linked worktrees as the launch directory, submodule pushes and Git LFS are
@@ -857,16 +911,17 @@ before pushing again.
 
 ## Kubernetes on macOS
 
-Save a named grant once, then launch it from any checkout. Each grant pins
-one existing kubeconfig context and one namespace. Kubernetes sessions
-work independently of `permit setup`. To use your current context, omit
+Save a named grant once, then switch it on in any checkout. Each grant pins
+one existing kubeconfig context and one namespace. Kubernetes access
+works independently of `permit setup`. To use your current context, omit
 `--context` when saving. Check the context printed by Permit.
 
 ```sh
 permit kubectl save web --context staging --namespace shop
 permit kubectl list
 permit kubectl show web
-permit kubectl run web sh
+permit access on kube
+permit sh
 ```
 
 In the session, use the `kubectl` proxy or `permit kubectl`.
@@ -893,17 +948,18 @@ ConfigMaps, exec, port forwarding, arbitrary API paths and context changes.
 ### Opt into container logs
 
 **Logs can contain secrets, personal data and untrusted instructions.**
-`--logs` allows the agent and its model provider to see unredacted excerpts
-from **any container in the namespace** that your login can read. Exit
-the first shell and save a separate grant on the host if that is acceptable.
+`kube.logs` allows the agent and its model provider to see unredacted excerpts
+from **any container in the namespace** that your login can read. The grant
+must be saved with `--logs`, as the console form does. The switch stays off
+until you confirm it.
 
 ```sh
 permit kubectl save web-logs --context staging --namespace shop --logs
-permit kubectl run web-logs codex
-# Or use permit kubectl run web-logs claude or permit kubectl run web-logs sh
+permit access on kube --grant web-logs
+permit access on kube.logs
 ```
 
-Inside that session, specify a pod and optionally a container. Use
+Inside a session, specify a pod and optionally a container. Use
 `--previous` to inspect the preceding instance of a restarted container.
 
 ```sh
@@ -987,12 +1043,13 @@ replacing or editing a relation can change what it exposes.
 
 ### Query from a session
 
-From any checkout, inspect a saved grant and try it with Zsh.
+From any checkout, inspect a saved grant, switch it on and try it with Zsh.
 
 ```sh
 permit mysql list
 permit mysql show support
-permit mysql run support sh
+permit access on mysql --grant support
+permit sh
 ```
 
 Inside the session, list the approved columns and send SQL on stdin.
@@ -1012,14 +1069,12 @@ SQL
 exit
 ```
 
-Start an agent with `permit mysql run support codex` or
-`permit mysql run support claude`. The session broker accepts only MySQL
-scope and query requests. AWS metadata and Redshift sessions do not inherit
-the grant. Use `permit status --events` for decisions and outcomes.
+Start an agent with `permit codex` or `permit claude`. Other checkouts do not
+inherit the switch. Use `permit status --events` for decisions and outcomes.
 
 Run `permit mysql revoke support` on the host to block subsequent requests
 in all sessions using this grant. Already authorized queries may finish.
-To edit a grant, revoke it, save a new one and launch a new session.
+To edit a grant, revoke it, save a new one and switch it on again.
 Checkout edits do not change saved grants. Revocation does not change
 AWS or MySQL privileges or recall data already returned.
 
@@ -1055,7 +1110,7 @@ AWS or MySQL privileges or recall data already returned.
   and 256 KiB of JSON. Values are strings or null. Without an explicit
   LIMIT, Permit checks for an extra row and sets `_permitTruncated` if present.
   These bounds do not limit cumulative disclosure, query count or scan cost.
-- The [local trust boundary](#local-trust-boundary) applies. Database sessions
+- The [local trust boundary](#local-trust-boundary) applies. All sessions
   strip common database environment variables and protect known local files
   including `~/.my.cnf`, `~/.mylogin.cnf`, `~/.mysql_history` and `~/.mysqlsh`.
   Check for alternative credentials, workspace secrets and other integrations.
@@ -1081,7 +1136,8 @@ model provider.
 permit redshift save sales --cluster warehouse --database analytics \
   --view reports.orders=ordered_at,country,amount
 permit redshift show sales
-permit redshift run sales sh
+permit access on redshift --grant sales
+permit sh
 ```
 
 Inside that shell, try a query and exit.
@@ -1099,16 +1155,7 @@ SQL
 exit
 ```
 
-Back on the host, start the agent with the same grant.
-
-```sh
-permit redshift run sales codex
-# or
-permit redshift run sales claude
-```
-
-The session broker accepts only `redshift scope` and `redshift query` requests.
-Ordinary AWS sessions have no Redshift SQL access. Run `permit redshift list`
+Back on the host, start the agent with `permit codex` or `permit claude`. Run `permit redshift list`
 to find grants and `permit status --events` to review broker activity.
 A grant snapshots the AWS profile name, account, role ID and region independently
 of later checkout edits. It also pins the cluster namespace, database, optional
@@ -1118,7 +1165,7 @@ It lives in the same private Permit directory as checkout settings.
 Use `permit redshift revoke sales` on the host to block subsequent requests,
 including in running sessions. Already authorized queries may finish. Revoking
 a grant cannot recall returned data or change AWS or database privileges.
-To change a grant, revoke it and save a new one. Restart the agent to use it.
+To change a grant, revoke it, save a new one and switch it on again.
 
 ### Choosing access
 
@@ -1162,7 +1209,7 @@ with a [30-second statement timeout](https://docs.aws.amazon.com/redshift/latest
 Row and time limits do not bound total cost, scanned data or cumulative
 disclosure across queries. Use warehouse-side controls as well.
 
-The [local trust boundary](#local-trust-boundary) applies. Redshift sessions
+The [local trust boundary](#local-trust-boundary) applies. All sessions
 also strip common PostgreSQL and database environment variables and protect
 `~/.pgpass`, `~/.pg_service.conf` and `~/.postgresql`. Check for alternate
 credentials, workspace secrets and other integrations. SQL and rows pass

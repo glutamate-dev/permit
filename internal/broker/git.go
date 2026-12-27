@@ -9,13 +9,11 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/git"
 	"github.com/glutamate-dev/permit/internal/policy"
@@ -45,7 +43,7 @@ func GitHost(home, cwd string, args []string, w io.Writer) error {
 	if args[0] == "save" {
 		return saveGit(home, cwd, name, args[2:], w)
 	}
-	if args[0] != "run" && (len(args) != 2 || args[0] != "show" && args[0] != "revoke") {
+	if len(args) != 2 || args[0] != "show" && args[0] != "revoke" {
 		return policy.UsageError(git.Usage)
 	}
 	var g git.Grant
@@ -67,26 +65,7 @@ func GitHost(home, cwd string, args []string, w io.Writer) error {
 	case "revoke":
 		return revokeGit(home, g, w)
 	}
-	if len(args) < 3 {
-		return policy.UsageError(git.Usage)
-	}
-	forward, err := session.AgentArgs(args[2], args[3:])
-	if err != nil {
-		return err
-	}
-	if err = session.CheckWorkspace(home, cwd); err != nil {
-		return err
-	}
-	return launchGit(home, cwd, args[2], forward, g)
-}
-
-func standardCheckout(dir string) bool {
-	st, err := os.Lstat(filepath.Join(dir, ".git"))
-	if err != nil || !st.IsDir() {
-		return false
-	}
-	_, err = os.Lstat(filepath.Join(dir, ".git", "commondir"))
-	return os.IsNotExist(err)
+	return policy.UsageError(git.Usage)
 }
 
 func saveGit(home, cwd, name string, args []string, w io.Writer) error {
@@ -107,7 +86,7 @@ func saveGit(home, cwd, name string, args []string, w io.Writer) error {
 	if err := session.CheckWorkspace(home, cwd); err != nil {
 		return err
 	}
-	if !standardCheckout(cwd) {
+	if !session.StandardCheckout(cwd) {
 		return git.ErrGitCheckout
 	}
 	if err := readCheckout(&g, home); err != nil {
@@ -149,7 +128,7 @@ func saveGit(home, cwd, name string, args []string, w io.Writer) error {
 	} else if key == "" {
 		key = "default key"
 	}
-	_, err = fmt.Fprintf(w, "Saved %s · %s\nIdentity · %s <%s> · %s\nPushes to these branches need no further approval · try permit git run %s sh\n", name, g.Summary(), g.Author, g.Email, key, name)
+	_, err = fmt.Fprintf(w, "Saved %s · %s\nIdentity · %s <%s> · %s\nPushes to these branches need no further approval · switch it on with permit access on git\n", name, g.Summary(), g.Author, g.Email, key)
 	return err
 }
 
@@ -180,8 +159,9 @@ func revokeGit(home string, g git.Grant, w io.Writer) error {
 
 type GitSession struct {
 	gitMirror
-	exchange  *os.Root // The per-session directory shared with the client.
-	Protected []string
+	exchange *os.Root // The per-session directory shared with the client.
+	// current reports whether the operator still permits a push.
+	current func() bool
 }
 
 func openGitSession(home, cwd string, g git.Grant) (*GitSession, error) {
@@ -192,7 +172,7 @@ func openGitSession(home, cwd string, g git.Grant) (*GitSession, error) {
 	if have, err := os.Stat(cwd); err != nil || !os.SameFile(want, have) {
 		return nil, fmt.Errorf("This grant belongs to %s. Start there or save a new grant", g.Workspace)
 	}
-	if !standardCheckout(cwd) {
+	if !session.StandardCheckout(cwd) {
 		return nil, git.ErrGitCheckout
 	}
 	m, err := openMirror(home, g)
@@ -202,66 +182,25 @@ func openGitSession(home, cwd string, g git.Grant) (*GitSession, error) {
 	if st, err := os.Lstat(m.dir); err != nil || !st.IsDir() {
 		return nil, errors.New("The private mirror is missing. Revoke the grant and save it again")
 	}
-	protected, err := session.ResolvePaths(gitCredentials(home))
-	if err != nil {
-		return nil, err
-	}
-	return &GitSession{gitMirror: m, Protected: protected}, nil
+	return &GitSession{gitMirror: m}, nil
 }
 
-// Known places where a sandboxed process could pick up a push credential.
-func gitCredentials(home string) []string {
-	var paths []string
-	for _, name := range []string{".ssh", ".gnupg", ".git-credentials", ".config/git/credentials", ".config/gh", ".netrc"} {
-		paths = append(paths, filepath.Join(home, name))
-	}
-	if sock := os.Getenv("SSH_AUTH_SOCK"); filepath.IsAbs(sock) {
-		paths = append(paths, filepath.Clean(sock))
-	}
-	for _, dir := range []string{"/opt/homebrew/bin", "/opt/homebrew/opt/git/libexec/git-core", "/usr/local/bin", "/usr/local/opt/git/libexec/git-core",
-		"/Library/Developer/CommandLineTools/usr/libexec/git-core", "/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core"} {
-		helper := filepath.Join(dir, "git-credential-osxkeychain")
-		if _, err := os.Stat(helper); err == nil {
-			paths = append(paths, helper)
+func (c call) runGit(t *audit.Trace, out *audit.Outcome) ([]byte, error) {
+	g, r := *c.grants.Git, *c.Git
+	ctx, cancel := context.WithTimeout(c.ctx, 4*time.Minute)
+	defer cancel()
+	var s *GitSession
+	if r.Verb != "scope" {
+		var err error
+		if s, err = c.clients.gitFor(g); err != nil {
+			return nil, err
+		}
+		s.current = func() bool {
+			now := c.load()
+			_, push := now.Rules("session").Lookup("git.push")
+			return push && now.Git != nil && reflect.DeepEqual(g, *now.Git)
 		}
 	}
-	return paths
-}
-
-func launchGit(home, cwd, agent string, forward []string, g git.Grant) (result error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s, err := openGitSession(home, cwd, g)
-	if err != nil {
-		return err
-	}
-	j, err := audit.OpenSession(home, cwd, audit.SessionInfo{Agent: agent, Provider: "git", Effective: audit.Evidence(g.Rules("session"))})
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := j.Close(result != nil); err != nil {
-			result = err
-		}
-	}()
-	mode := session.Options{Git: gitAccess(s), Banner: "Permit · git · " + g.Summary() + " · pushes need no further approval · git help\n"}
-	return runMediated(ctx, cancel, home, cwd, agent, forward, mode, s.handler(ctx), io.Discard, j)
-}
-
-func (s *GitSession) current() bool {
-	current, err := settings.LoadGit(s.home, s.Grant.Name)
-	return err == nil && reflect.DeepEqual(s.Grant, current)
-}
-
-func (s *GitSession) handler(ctx context.Context) requestHandler {
-	return (binding{ctx: ctx, git: s, grants: access.Grants{Git: &s.Grant}}).handle
-}
-
-func (b binding) runGit(r git.Request, t *audit.Trace, out *audit.Outcome) ([]byte, error) {
-	s := b.git
-	g := s.Grant
-	ctx, cancel := context.WithTimeout(b.ctx, 4*time.Minute)
-	defer cancel()
 	switch r.Verb {
 	case "push":
 		var reply *git.PushReply

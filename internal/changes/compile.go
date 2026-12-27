@@ -42,7 +42,7 @@ func Compile(snapshot policy.Snapshot, args []string) ([]Spec, policy.Decision) 
 	if verb == "unknown" {
 		action = "unknown"
 	}
-	d := snapshot.Resolve("changes."+verb, action, "Read within this change session", err)
+	d := snapshot.Resolve("changes."+verb, action, "Read within the approved change scope", err)
 	if err != nil || d.Effect == policy.Deny {
 		return nil, d
 	}

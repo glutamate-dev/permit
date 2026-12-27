@@ -187,9 +187,9 @@ func (s *GitSession) push(ctx context.Context, r git.Request) (*git.PushReply, e
 			return nil, err
 		}
 	}
-	// Signing can wait for the operator. Honor a revocation in the meantime.
+	// Signing can wait for the operator. Honor a revocation or switch in the meantime.
 	if !s.current() {
-		err = policy.ScopeError("Git grant revoked or changed. End this session")
+		err = policy.ScopeError("Git push was switched off or its grant changed. Nothing was pushed")
 	} else if ctx.Err() != nil {
 		err = errGitSigning
 	} else {

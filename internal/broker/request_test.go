@@ -32,7 +32,7 @@ func TestECSDiscoveryRoundTrip(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		journal := testfixture.ScopedJournal(t, t.TempDir(), "", b.Scope.Rules("session"))
-		go func() { defer close(done); requestHandler(b.Tracked).serve(ctx, dir, io.Discard, journal) }()
+		go func() { defer close(done); requestHandler(b.Handle).serve(ctx, dir, io.Discard, journal) }()
 		t.Cleanup(func() { cancel(); <-done; dir.Close() })
 		read := func(args ...string) string {
 			t.Helper()

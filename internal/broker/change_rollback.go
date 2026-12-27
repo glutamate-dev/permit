@@ -45,7 +45,7 @@ func (q *changeQueue) rollback(ctx context.Context, e *queuedChange, created tim
 			outcome = "partial"
 			continue
 		}
-		step, err := q.restore(r, created)
+		step, err := e.target.restore(r, created)
 		if err != nil || !step.Executable() || manual && changes.Digest(step.Preview) != reviewed[i] {
 			if q.update(e, i, "rollback_blocked") != nil {
 				return "partial"

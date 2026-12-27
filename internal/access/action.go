@@ -6,6 +6,9 @@ import (
 )
 
 func ActionName(args []string) string {
+	if len(args) > 0 && args[0] == "aws" {
+		args = args[1:]
+	}
 	if len(args) > 1 && args[0] == "kubectl" {
 		words, _, _ := kube.Args(args)
 		if len(words) > 0 && knownAction("kubectl "+words[0]) {

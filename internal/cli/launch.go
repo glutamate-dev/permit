@@ -103,27 +103,32 @@ func LaunchLocal(args []string, audit io.Writer) error {
 	if err = session.CheckWorkspace(home, cwd); err != nil {
 		return err
 	}
-	if flags.NFlag() == 0 {
-		s, err = settings.LaunchScope(home, cwd)
-		if errors.Is(err, settings.ErrNoSettings) && len(forward) == 0 && session.Interactive() {
-			c, setupErr := console.FirstSetup(home, cwd, true)
-			if setupErr != nil {
-				return setupErr
-			}
-			c.StartAfter = agent
-			if err := c.Run(); err != nil {
-				return err
-			}
-			if c.Scope.Profile == "" {
-				return errors.New("setup cancelled · no session started")
-			}
-			s, err = c.Scope, nil
+	var fixed *aws.Scope
+	if flags.NFlag() != 0 {
+		if err := s.ValidateLocal(); err != nil {
+			return errors.New(session.Usage)
 		}
+		fixed = &s
+	} else {
+		_, found, err := settings.ReadAccess(home, cwd)
 		if err != nil {
 			return err
 		}
-	} else if err := s.ValidateLocal(); err != nil {
-		return errors.New(session.Usage)
+		if !found && len(forward) == 0 && session.Interactive() {
+			c, err := console.FirstAccess(home, cwd, agent)
+			if err != nil {
+				return err
+			}
+			if err := c.Run(); err != nil {
+				return err
+			}
+			if !c.Ready {
+				return errors.New("setup cancelled · no session started")
+			}
+		} else if _, err := checkoutAccess(home, cwd); err != nil {
+			// Nothing but an unusable AWS scope is on.
+			return err
+		}
 	}
-	return broker.RunSession(home, cwd, agent, forward, s, audit, nil)
+	return broker.RunSession(home, cwd, agent, forward, audit, fixed)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/broker"
+	"github.com/glutamate-dev/permit/internal/cli/proxy"
 	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
@@ -52,7 +53,7 @@ func TestRulesOfflineEffectiveAndDiff(t *testing.T) {
 	home := t.TempDir()
 	cwd := testfixture.SaveScope(t, home, s)
 	out.Reset()
-	if err := hostRules(home, cwd, selector{}, "", true, true, &out); err != nil || !strings.Contains(out.String(), `"changed":false`) {
+	if err := hostRules(home, cwd, "", "", true, true, &out); err != nil || !strings.Contains(out.String(), `"changed":false`) {
 		t.Fatal(out.String(), err)
 	}
 	previous := s
@@ -80,11 +81,10 @@ func TestRulesOfflineEffectiveAndDiff(t *testing.T) {
 func TestRulesAndChangeExplanationInsideSession(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PERMIT_SESSION", dir)
-	t.Setenv("PERMIT_MODE", "changes")
 	s := testfixture.Scope
 	s.RoleID = "AROA12345678901234567"
 	k := kube.Grant{Name: "work", Namespace: "shop", Context: "private", Created: time.Now().UTC(), Fingerprint: strings.Repeat("a", 64), ConfigFiles: []string{"/private/kubeconfig"}}
-	g := access.Grants{AWS: &s, Kubernetes: &k, Changes: true}
+	g := access.Grants{AWS: &s, Kubernetes: &k, ChangeKube: true, ChangeECS: "demo"}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -116,9 +116,9 @@ func TestRulesAndChangeExplanationInsideSession(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := Explain(strings.Fields("--json aws ecs list-clusters"), &out); policy.Code(err) != "policy" ||
-		!strings.Contains(out.String(), "changes.read") || !strings.Contains(out.String(), g.Rules("session").Digest()) {
-		t.Fatal("missing decision for an unsupported change-session read", err, out.String())
+	if err := Explain(strings.Fields("--json aws ecs update-service"), &out); policy.Code(err) != "policy" ||
+		!strings.Contains(out.String(), "ecs update-service") || !strings.Contains(out.String(), g.Rules("session").Digest()) {
+		t.Fatal("missing decision for an unsupported operation", err, out.String())
 	}
 	out.Reset()
 	if err := ExplainInput([]string{"--json", "changes", "propose"}, strings.NewReader("kube api replicas=0\necs worker restart\n"), &out); err != nil {
@@ -184,7 +184,7 @@ func TestRejectMalformedRulesReply(t *testing.T) {
 	} {
 		s := testfixture.Scope.Rules("session")
 		corrupt(&s)
-		if validRulesReply(s) {
+		if proxy.ValidRules(s) {
 			t.Fatal("unsafe or malformed rules accepted")
 		}
 	}
@@ -244,11 +244,11 @@ func TestRulesProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := hostRules(home, root, selector{}, "", false, false, &out); err != nil || !strings.Contains(out.String(), "Disabled · aws.ecs.list-services") || strings.Contains(out.String(), "aws.iam.list-roles") {
+	if err := hostRules(home, root, "", "", false, false, &out); err != nil || !strings.Contains(out.String(), "Disabled · aws.ecs.list-services") || strings.Contains(out.String(), "aws.iam.list-roles") {
 		t.Fatal(err, out.String())
 	}
 	out.Reset()
-	if err := explainCheckout(home, root, []string{"ecs", "list-services", "--cluster", "staging"}, &out, false); policy.Code(err) != "scope" {
+	if err := explainCheckout(home, root, []string{"aws", "ecs", "list-services", "--cluster", "staging"}, &out, false); policy.Code(err) != "scope" {
 		t.Fatal(err, out.String())
 	}
 	out.Reset()

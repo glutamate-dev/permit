@@ -33,6 +33,11 @@ const (
 	savedActivity = "Sessions"
 	launch        = "Launch"
 	helpPage      = "Keys"
+	accessPage    = "Permissions"
+	accessRules   = "Permission rules"
+	consentPage   = "Confirm access"
+	pickPage      = "Grants"
+	formPage      = "New grant"
 )
 
 // State belongs to the event loop. Workers only receive copies of the request.
@@ -52,6 +57,8 @@ type Console struct {
 	draftProfile                   string
 	saved                          []aws.Scope
 	StartAfter                     string
+	Ready                          bool // the operator chose to start
+	access                         accessState
 	catalog                        map[string]aws.Operation
 	offset, cursor                 int
 	maxWidth                       int
@@ -90,6 +97,8 @@ func (c *Console) finish(r completion) {
 		return
 	}
 	switch c.page {
+	case formPage:
+		c.switchOn()
 	case history, savedActivity:
 		c.title = "Last 24h"
 		if c.timeline {
@@ -144,8 +153,6 @@ func (c *Console) finish(r completion) {
 func (c *Console) launchAgent(screen tcell.Screen) error {
 	agent := c.agent
 	c.agent = ""
-	// Launch exactly the displayed scope even if another terminal edits settings.
-	s := c.Scope
 	if err := session.CheckWorkspace(c.home, c.cwd); err != nil {
 		return err
 	}
@@ -153,7 +160,7 @@ func (c *Console) launchAgent(screen tcell.Screen) error {
 		return err
 	}
 	c.record("start", agent)
-	err := broker.RunSession(c.home, c.cwd, agent, nil, s, c, nil)
+	err := broker.RunSession(c.home, c.cwd, agent, nil, c, nil)
 	if resumeErr := screen.Resume(); resumeErr != nil {
 		return resumeErr
 	}
@@ -230,7 +237,7 @@ func (c *Console) Run() (runErr error) {
 			case *tcell.EventPaste:
 				pasting = ev.Start()
 			case *tcell.EventKey:
-				if pasting && (ev.Key() != tcell.KeyRune || c.mode == "" && c.page != setupPage) {
+				if pasting && (ev.Key() != tcell.KeyRune || c.mode == "" && c.page != setupPage && c.page != formPage) {
 					continue
 				}
 				if cancel != nil {

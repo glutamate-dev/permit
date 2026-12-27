@@ -26,11 +26,13 @@ type Reply struct {
 	Error   string
 	Problem *policy.Problem  `json:",omitempty"`
 	Notices []changes.Notice `json:",omitempty"`
+	// AccessChanged tells the agent to look at the current rules again.
+	AccessChanged bool `json:",omitempty"`
 }
 
 var RequestName = regexp.MustCompile(`^request-[0-9]+\.json$`)
 
-var ErrUnavailable = errors.New("Permit session unavailable. Start a fresh permit local session")
+var ErrUnavailable = errors.New("Permit session unavailable. Start a fresh session")
 
 // The client can write in the exchange directory. Accept one response
 // shape and never relay control sequences in an error or problem hint.

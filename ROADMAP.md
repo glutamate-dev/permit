@@ -1,6 +1,6 @@
 # Permit roadmap and handoff
 
-Updated 2026-12-24. The milestones below are a proposed sequence.
+Updated 2026-12-27. The milestones below are a proposed sequence.
 See [DESIGN.md](DESIGN.md) for product decisions and
 release gates and [README.md](README.md) for what works now.
 
@@ -24,6 +24,9 @@ without reading the whole conversation?
    removals and changed revisions are easy to spot. Evaluate a decision-level
    comparison of candidate presets and strategy changes across releases.
    Per-plan approval already binds rollout and recovery revisions.
+4. Use one session with [live switches](README.md#choose-what-agents-may-do)
+   for a week. Check which capabilities stay on, whether the uniform sandbox
+   blocks useful work and whether agents recover after access changes.
 
 ## Project setup and credential isolation
 
@@ -72,7 +75,7 @@ work after a policy refusal.
 
 ## Combined change review
 
-The [change session](README.md#approved-change-sets-on-macos) supports
+[Change proposals](README.md#approved-change-sets-on-macos) support
 asynchronous approval for Kubernetes Deployments and ECS services together.
 Local tests use the AWS CLI and kubectl against loopback servers with
 synthetic data, and the three native sandbox profiles. They cover direct write
@@ -84,7 +87,7 @@ production IAM remain unverified.
 
 ## Brokered Git
 
-[Git sessions](README.md#git-on-macos) push pre-approved branches with commits
+[Brokered Git](README.md#git-on-macos) pushes pre-approved branches with commits
 created on the host. Tests use a local bare remote and a throwaway SSH signing
 key, including pushes under the three native sandbox profiles. They cover
 hostile bundles, planted hooks and config, divergence, rejected pushes and lost

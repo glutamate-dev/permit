@@ -84,6 +84,17 @@ type Snapshot struct {
 	Scope    Scope    `json:"scope"`
 	Rules    []Rule   `json:"rules"`
 	Excluded []string `json:"excluded,omitempty"`
+	// Scopes describes each provider when a session combines several.
+	// A single provider keeps using Scope, so saved digests stay stable.
+	Scopes map[string]Scope `json:"scopes,omitempty"`
+}
+
+// ScopeOf returns the limits that apply to one provider.
+func (s Snapshot) ScopeOf(provider string) Scope {
+	if scope, ok := s.Scopes[provider]; ok {
+		return scope
+	}
+	return s.Scope
 }
 
 func Effective(scope Scope, rules ...Rule) Snapshot {
@@ -109,6 +120,12 @@ func (s Snapshot) Lookup(id string) (Rule, bool) {
 // binds the exact account, role and configuration in the saved approval.
 func (s Snapshot) Digest() string {
 	s.Scope.Source, s.Scope.Account, s.Scope.RolePinned = "", "", false
+	scopes := make(map[string]Scope, len(s.Scopes))
+	for name, scope := range s.Scopes {
+		scope.Source, scope.Account, scope.RolePinned = "", "", false
+		scopes[name] = scope
+	}
+	s.Scopes = scopes
 	raw, err := json.Marshal(s)
 	if err != nil {
 		panic(err)

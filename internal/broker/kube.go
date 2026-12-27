@@ -11,12 +11,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/broker/internal/kubectl"
 	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
-	"github.com/glutamate-dev/permit/internal/session"
 	"github.com/glutamate-dev/permit/internal/settings"
 )
 
@@ -24,8 +22,9 @@ const KubeUsage = `Host commands
   permit kubectl save NAME --namespace NS [--context CONTEXT] [--logs]
   permit kubectl list
   permit kubectl show NAME
-  permit kubectl run NAME codex|claude|sh [agent options] [task]
   permit kubectl revoke NAME
+  permit access on kube [--grant NAME]
+  permit access on kube.logs
 Omitting --context selects the current trusted kubeconfig context at save time.
 --logs permits raw log content from any container in that namespace. Logs may contain secrets.`
 
@@ -82,10 +81,10 @@ func KubeHost(home, cwd string, args []string, w io.Writer) error {
 		if err = settings.SaveKube(home, g); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(w, "Saved %s · %s · namespace %s · logs %t · try permit kubectl run %s sh\n", name, g.Context, g.Namespace, g.Logs, name)
+		_, err = fmt.Fprintf(w, "Saved %s · %s · namespace %s · logs %t · switch it on with permit access on kube\n", name, g.Context, g.Namespace, g.Logs)
 		return err
 	}
-	if args[0] != "run" && (len(args) != 2 || args[0] != "show" && args[0] != "revoke") {
+	if len(args) != 2 || args[0] != "show" && args[0] != "revoke" {
 		return policy.UsageError(KubeUsage)
 	}
 	g, err := settings.LoadKube(home, name)
@@ -108,47 +107,18 @@ func KubeHost(home, cwd string, args []string, w io.Writer) error {
 		_, err = fmt.Fprintln(w, "Revoked", name, "· already authorized reads may finish")
 		return err
 	}
-	if len(args) < 3 {
-		return policy.UsageError(KubeUsage)
-	}
-	forward, err := session.AgentArgs(args[2], args[3:])
-	if err != nil {
-		return err
-	}
-	if err = session.CheckWorkspace(home, cwd); err != nil {
-		return err
-	}
-	return launchKube(home, cwd, args[2], forward, g)
+	return policy.UsageError(KubeUsage)
 }
 
-func launchKube(home, cwd, agent string, forward []string, g kube.Grant) (result error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	k, err := kubectl.Open(ctx, home, cwd, g)
-	if err != nil {
-		return err
-	}
-	j, err := audit.OpenSession(home, cwd, audit.SessionInfo{Agent: agent, Provider: "kubectl", Effective: audit.Evidence(g.Rules("session"))})
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := j.Close(result != nil); err != nil {
-			result = err
-		}
-	}()
-	mode := session.Options{Kube: kubeAccess(k), Banner: fmt.Sprintf("Permit · kubectl · %s · namespace %s · logs %t · kubectl help\n", g.Context, g.Namespace, g.Logs)}
-	return runMediated(ctx, cancel, home, cwd, agent, forward, mode, kubeHandler(k, ctx), io.Discard, j)
-}
-
-func kubeHandler(k *kubectl.Session, ctx context.Context) requestHandler {
-	return (binding{ctx: ctx, kube: k, grants: access.Grants{Kubernetes: &k.Grant}}).handle
-}
-
-func (b binding) readKube(req kube.Request, t *audit.Trace, out *audit.Outcome) ([]byte, error) {
-	g := b.kube.Grant
+func (c call) readKube(t *audit.Trace, out *audit.Outcome) ([]byte, error) {
+	g, req := *c.grants.Kubernetes, *c.Kube
 	if req.Path == "" {
-		return json.Marshal(map[string]any{"namespace": g.Namespace, "logs": g.Logs})
+		_, logs := c.rules.Lookup("kube.logs")
+		return json.Marshal(map[string]any{"namespace": g.Namespace, "logs": logs})
+	}
+	k, err := c.clients.kubeFor(g)
+	if err != nil {
+		return nil, err
 	}
 	var raw []byte
 	name := "kube get"
@@ -157,9 +127,9 @@ func (b binding) readKube(req kube.Request, t *audit.Trace, out *audit.Outcome) 
 	} else if req.Tail > 0 {
 		name = "kube logs"
 	}
-	err := t.Call(name, func() error {
+	err = t.Call(name, func() error {
 		var err error
-		raw, err = b.kube.Read(b.ctx, req.Path)
+		raw, err = k.Read(c.ctx, req.Path)
 		return err
 	})
 	if err != nil {

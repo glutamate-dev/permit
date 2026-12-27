@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/settings"
 )
 
@@ -22,7 +21,9 @@ Codex    --model/-m, --no-alt-screen, resume [--last|ID], exec [--json]
 Claude   --model, --effort, --continue/-c, --resume/-r [ID], --print/-p,
          --output-format, --verbose, --name/-n
 Both     --version, --help, -- before a literal prompt
-Native macOS sessions use a local metadata broker. Start in the intended checkout.
+Native macOS sessions use a local broker. Start in the intended checkout.
+The permissions saved with permit access apply and can change while a session runs.
+Naming an AWS scope here starts a fixed session with only those reads.
 The default preset is ecs-diagnostics. Choose aws-metadata for broader reads.
 Use --deny with comma-separated AWS rule IDs to disable individual operations.
 ECS defaults to all clusters in the selected region. Use --cluster NAME to pin
@@ -87,25 +88,16 @@ func ResolvePaths(targets []string) ([]string, error) {
 
 var HostProgram = os.Executable
 
+// Options is the same for every session. Permissions can change while it
+// runs, so the sandbox always protects what any provider might need.
 type Options struct {
-	Preset, Deny string
-	Git          *GitAccess
-	Kube         *KubeAccess
-	Changes      bool
-	Banner       string
-	Cluster      string
-	Database     database.Kind
+	Banner string
+	// Protected adds host files referenced by saved grants.
+	Protected []string
 }
 
 func (s Options) LinkClients(path, exe string) error {
-	aliases := []string{"aws", "permit"}
-	if s.Kube != nil {
-		aliases = append(aliases, "kubectl")
-	}
-	if s.Git != nil {
-		aliases = append(aliases, "git")
-	}
-	for _, alias := range aliases {
+	for _, alias := range []string{"aws", "permit", "kubectl", "git"} {
 		if err := os.Symlink(exe, filepath.Join(path, alias)); err != nil {
 			return err
 		}
@@ -113,43 +105,34 @@ func (s Options) LinkClients(path, exe string) error {
 	return nil
 }
 
+// HostPaths lists the credentials and programs of every provider.
+func HostPaths(home string) ([]string, error) {
+	kube, err := KubePaths(home)
+	if err != nil {
+		return nil, err
+	}
+	paths := append(kube, gitCredentials(home)...)
+	for _, name := range []string{".pgpass", ".pg_service.conf", ".postgresql", ".my.cnf", ".mylogin.cnf", ".mysql_history", ".mysqlsh"} {
+		paths = append(paths, filepath.Join(home, name))
+	}
+	return ResolvePaths(paths)
+}
+
 func Build(agent string, forward []string, path, home, workspace string, options Options) (*exec.Cmd, error) {
-	note := options.guidance(path)
+	note := guidance(path)
 	protected, err := protectedPaths(home)
 	if err != nil {
 		return nil, err
 	}
-	if options.Database != "" || options.Changes {
-		extra, err := ResolvePaths([]string{
-			filepath.Join(home, ".pgpass"),
-			filepath.Join(home, ".pg_service.conf"),
-			filepath.Join(home, ".postgresql"),
-			filepath.Join(home, ".my.cnf"),
-			filepath.Join(home, ".mylogin.cnf"),
-			filepath.Join(home, ".mysql_history"),
-			filepath.Join(home, ".mysqlsh"),
-		})
-		if err != nil {
-			return nil, err
-		}
-		protected = append(protected, extra...)
+	host, err := HostPaths(home)
+	if err != nil {
+		return nil, err
 	}
-	if options.Kube != nil {
-		protected = append(protected, options.Kube.Protected...)
-	} else if options.Changes {
-		paths, err := KubePaths(home)
-		if err != nil {
-			return nil, err
-		}
-		extra, err := ResolvePaths(paths)
-		if err != nil {
-			return nil, err
-		}
-		protected = append(protected, extra...)
-	}
-	if options.Git != nil {
-		protected = append(protected, options.Git.Protected...)
-	}
+	protected = append(protected, host...)
+	protected = append(protected, options.Protected...)
+	slices.Sort(protected)
+	protected = slices.Compact(protected)
+	checkout := StandardCheckout(workspace)
 	exe, err := HostProgram()
 	if err != nil {
 		return nil, err
@@ -159,7 +142,7 @@ func Build(agent string, forward []string, path, home, workspace string, options
 		return nil, err
 	}
 	readOnly = append(readOnly, exe)
-	if options.Git != nil {
+	if checkout {
 		readOnly = append(readOnly, GitControls(workspace)...)
 	}
 	program, err := ResolvePaths(readOnly)
@@ -171,7 +154,7 @@ func Build(agent string, forward []string, path, home, workspace string, options
 	case "codex":
 		// Avoid a shared daemon inheriting another session's environment.
 		permissions := `permissions.permit.filesystem={":root"="read",":workspace_roots"="write",":tmpdir"="write",":slash_tmp"="write"`
-		if options.Git != nil {
+		if checkout {
 			// Codex keeps .git read-only by default. The files that can name
 			// programs stay read-only below.
 			permissions += "," + strconv.Quote(filepath.Join(workspace, ".git")) + `="write"`
@@ -208,13 +191,6 @@ func Build(agent string, forward []string, path, home, workspace string, options
 	default:
 		return nil, errors.New(Usage)
 	}
-	cmd.Env = options.environment(path)
+	cmd.Env = environment(path)
 	return cmd, nil
-}
-
-type KubeAccess struct{ Protected []string }
-type GitAccess struct {
-	Protected []string
-	Remote    string
-	Attach    func(*os.Root)
 }

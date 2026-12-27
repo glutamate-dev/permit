@@ -41,7 +41,7 @@ func Database(k database.Kind, args []string, in io.Reader, out io.Writer) error
 	if args[0] == "query" || args[0] == "scope" {
 		dir := ipc.ClientDir()
 		if dir == "" {
-			return fmt.Errorf("Start a session with permit %s run NAME codex|claude|sh", k)
+			return fmt.Errorf("Switch it on with permit access on %s and start a session with permit codex, claude or sh", k)
 		}
 		if len(args) != 1 {
 			return policy.UsageError(fmt.Sprintf("Use permit %s scope or pipe SQL to permit %s query", k, k))

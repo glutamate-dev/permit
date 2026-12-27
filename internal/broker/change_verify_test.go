@@ -28,7 +28,7 @@ func TestChangeLiveSessionReview(t *testing.T) {
 	// A broker still holding the journal lock may wait for review overnight.
 	p.ID = "cs-abcdefghijklmnop"
 	p.Created = p.Created.Add(-24 * time.Hour)
-	e := &queuedChange{plan: p}
+	e := &queuedChange{plan: p, target: q.changeTarget}
 	q.entries = append(q.entries, e)
 	if q.update(e, -1, "pending") != nil || q.update(e, 0, "waiting") != nil {
 		t.Fatal(q.j.Err)

@@ -88,14 +88,17 @@ func GitClient(dir string, args []string, w io.Writer) error {
 type gitCheckout struct{ exe, session, common, remote string }
 
 func openGitCheckout(dir string) (gitCheckout, error) {
-	c := gitCheckout{session: dir, remote: os.Getenv("PERMIT_GIT_REMOTE")}
+	c := gitCheckout{session: dir, remote: "origin"}
 	if !filepath.IsAbs(dir) {
 		return c, ipc.ErrUnavailable
 	}
-	if !git.RemoteName.MatchString(c.remote) {
-		c.remote = "origin"
+	rules, err := SessionRules(dir)
+	if err != nil {
+		return c, err
 	}
-	var err error
+	if remote := rules.ScopeOf("git").Remote; git.RemoteName.MatchString(remote) {
+		c.remote = remote
+	}
 	if c.exe, err = session.GitProgram(); err != nil {
 		return c, err
 	}

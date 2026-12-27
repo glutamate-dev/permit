@@ -88,7 +88,7 @@ func newGitFixture(t *testing.T, sign bool) *gitFixture {
 	git.Transports = []string{"file"}
 	t.Cleanup(func() { git.Transports = old })
 	f := &gitFixture{t: t, home: testfixture.PhysicalDir(t), workspace: testfixture.PhysicalDir(t), remote: testfixture.PhysicalDir(t), session: testfixture.PhysicalDir(t)}
-	for _, name := range []string{"GIT_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "SSH_AUTH_SOCK", "PERMIT_SESSION", "PERMIT_GIT_REMOTE"} {
+	for _, name := range []string{"GIT_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "SSH_AUTH_SOCK", "PERMIT_SESSION"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
@@ -566,17 +566,13 @@ func TestGitSessionEnvironment(t *testing.T) {
 	for name, value := range map[string]string{"SSH_AUTH_SOCK": sock, "GH_TOKEN": "synthetic", "GITHUB_TOKEN": "synthetic", "GIT_SSH_COMMAND": "synthetic", "GITLAB_TOKEN": "synthetic"} {
 		t.Setenv(name, value)
 	}
-	s, err := openGitSession(f.home, f.workspace, f.s.Grant)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, agent := range []string{"codex", "sh"} {
-		cmd, err := session.Build(agent, nil, f.session, f.home, f.workspace, session.Options{Git: gitAccess(s)})
+		cmd, err := session.Build(agent, nil, f.session, f.home, f.workspace, session.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		env, args := strings.Join(cmd.Env, "\n"), strings.Join(cmd.Args, "\n")
-		if strings.Contains(env, "synthetic") || strings.Contains(env, "SSH_AUTH_SOCK") || !strings.Contains(env, "PERMIT_MODE=git") || !strings.Contains(env, "PERMIT_GIT_REMOTE=origin") {
+		if strings.Contains(env, "synthetic") || strings.Contains(env, "SSH_AUTH_SOCK") || strings.Contains(env, "PERMIT_MODE") {
 			t.Error(agent, env)
 		}
 		for _, path := range append(session.GitControls(f.workspace), sock, filepath.Join(f.home, ".ssh"), filepath.Join(f.home, ".config", "gh")) {
@@ -585,9 +581,13 @@ func TestGitSessionEnvironment(t *testing.T) {
 			}
 		}
 	}
-	// Other sessions keep the stricter Codex default for .git.
-	cmd, err := session.Build("codex", nil, f.session, f.home, f.workspace, session.Options{})
-	if err != nil || strings.Contains(strings.Join(cmd.Args, "\n"), filepath.Join(f.workspace, ".git")) {
+	// Without a standard checkout Codex keeps its stricter default for .git.
+	linked := testfixture.PhysicalDir(t)
+	if err := os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: "+f.workspace+"/.git/worktrees/x\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := session.Build("codex", nil, f.session, f.home, linked, session.Options{})
+	if err != nil || strings.Contains(strings.Join(cmd.Args, "\n"), filepath.Join(linked, ".git")) {
 		t.Fatal(err, cmd.Args)
 	}
 }

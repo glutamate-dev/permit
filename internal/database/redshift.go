@@ -17,7 +17,7 @@ const redshiftUsage = `On the host, save once from a checkout with a pinned AWS 
   permit redshift list
   permit redshift show NAME
   permit redshift revoke NAME
-  permit redshift run NAME codex|claude|sh [agent options] [task]
+  permit access on redshift [--grant NAME]
 Repeat --view to approve additional relations. Only approve trusted data safe for the model.
 Saving checks STS and the cluster. Run explicitly by name from any checkout.
 

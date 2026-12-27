@@ -159,12 +159,21 @@ func (c *Console) saveScope(draft aws.Scope) {
 		return
 	}
 	c.journal = nil
+	dir := c.cwd
+	if c.access.returning {
+		root, err := settings.AccessRoot(c.home, c.cwd)
+		if err != nil {
+			c.notice = err.Error()
+			return
+		}
+		dir = root
+	}
 	var s aws.Scope
 	var err error
 	if c.project != nil {
 		s, err = settings.SaveProject(c.home, c.cwd, draft, c.Scope.Profile == "")
 	} else {
-		s, err = settings.SaveOrRead(c.home, c.cwd, &draft, c.Scope.Profile == "")
+		s, err = settings.SaveOrRead(c.home, dir, &draft, c.Scope.Profile == "")
 	}
 	if errors.Is(err, os.ErrExist) {
 		c.notice = "Settings changed · reopen to review"
@@ -182,7 +191,20 @@ func (c *Console) saveScope(draft aws.Scope) {
 	c.filter = ""
 	c.pos = 0
 	c.events = nil
+	if c.access.returning {
+		c.access.returning = false
+		aws, _ := settings.LookupCapability("aws")
+		if c.access.want.Needs != "aws" {
+			c.access.want, c.access.choice = aws, settings.Choice{}
+		}
+		c.switchOn()
+		return
+	}
 	c.notice = "Account matched · saved for this checkout"
+	if a, _, err := settings.ReadAccess(c.home, c.cwd); err == nil && !a.Enabled("aws") {
+		c.notice = "Saved · AWS reads are off, switch them on in Permissions"
+	}
+	c.Ready = c.StartAfter != ""
 	c.quit = c.setupOnly
 }
 

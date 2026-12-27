@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/aws"
+	"github.com/glutamate-dev/permit/internal/cli/proxy"
 	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/display"
 	"github.com/glutamate-dev/permit/internal/ipc"
@@ -17,69 +19,52 @@ import (
 	"github.com/glutamate-dev/permit/internal/settings"
 )
 
-type selector struct{ grant, ecs, kube string }
-
-func selectGrant(f *flag.FlagSet) *selector {
-	s := &selector{}
-	f.StringVar(&s.grant, "grant", "", "saved provider grant")
-	f.StringVar(&s.ecs, "ecs", "", "pinned ECS cluster for a change session")
-	f.StringVar(&s.kube, "kubectl", "", "Kubernetes grant for a change session")
-	return s
-}
-
-func (s selector) explicit() bool { return s.grant != "" || s.ecs != "" || s.kube != "" }
-
-func (s selector) load(home, cwd, provider string) (access.Grants, error) {
+func loadGrant(home, name, provider string) (access.Grants, error) {
 	var g access.Grants
-	if provider == "changes" && (s.ecs != "" || s.kube != "") && s.grant == "" {
-		g.Changes = true
-		if s.ecs != "" {
-			a, err := settings.LaunchScope(home, cwd)
-			if err != nil {
-				return g, err
-			}
-			a, err = a.PinECS(s.ecs)
-			if err != nil {
-				return g, err
-			}
-			g.AWS = &a
-		}
-		if s.kube != "" {
-			k, err := settings.LoadKube(home, s.kube)
-			if err != nil {
-				return g, err
-			}
-			g.Kubernetes = &k
-		}
-		return g, nil
-	}
-	if s.ecs != "" || s.kube != "" || !policy.GrantName.MatchString(s.grant) {
-		return g, policy.UsageError("Select a host grant with --grant NAME, or --ecs and/or --kubectl for changes")
+	if !policy.GrantName.MatchString(name) {
+		return g, policy.UsageError("Select a host grant with --grant NAME")
 	}
 	switch provider {
 	case "kubectl":
-		k, err := settings.LoadKube(home, s.grant)
+		k, err := settings.LoadKube(home, name)
 		g.Kubernetes = &k
 		return g, err
 	case "git":
-		grant, err := settings.LoadGit(home, s.grant)
+		grant, err := settings.LoadGit(home, name)
 		g.Git = &grant
 		return g, err
 	case "mysql", "redshift":
-		d, err := settings.LoadDatabase(database.Kind(provider), home, s.grant)
-		g.Database = &d
-		return g, err
+		d, err := settings.LoadDatabase(database.Kind(provider), home, name)
+		if err != nil {
+			return g, err
+		}
+		return g.WithDatabase(&d), nil
 	}
 	return g, policy.UsageError("Expected kubectl, git, mysql or redshift after --grant NAME")
+}
+
+// checkoutAccess loads the saved switches. If AWS is the only thing that is
+// on and its scope is unusable, that error is more helpful than no rules.
+func checkoutAccess(home, cwd string) (access.Grants, error) {
+	a, _, err := settings.ReadAccess(home, cwd)
+	if err != nil {
+		return access.Grants{}, err
+	}
+	if slices.Equal(a.On, []string{"aws"}) {
+		if _, err := settings.LaunchScope(home, cwd); err != nil {
+			return access.Grants{}, err
+		}
+	}
+	return settings.LoadAccess(home, cwd), nil
 }
 
 const rulesUsage = `permit rules [--json] [--diff] [--grant NAME kubectl|mysql|redshift|git]
 permit rules [--json] --project [--diff]
 permit rules [--json] --preset ecs-diagnostics|aws-metadata [--cluster NAME] [--deny IDS]
-permit rules [--json] [--ecs CLUSTER] [--kubectl GRANT] changes
 
 Show the effective checkout or session permissions. On the host, --diff compares
-saved approvals with the installed definitions. A preset preview grants nothing.`
+saved approvals with the installed definitions. A preset preview grants nothing.
+Change permissions with permit access.`
 
 func Rules(args []string, w io.Writer) error {
 	f := flag.NewFlagSet("rules", flag.ContinueOnError)
@@ -90,7 +75,7 @@ func Rules(args []string, w io.Writer) error {
 	preset := f.String("preset", "", "")
 	cluster := f.String("cluster", "", "")
 	deny := f.String("deny", "", "")
-	sel := selectGrant(f)
+	grant := f.String("grant", "", "")
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err = fmt.Fprintln(w, rulesUsage)
 		return err
@@ -107,12 +92,9 @@ func Rules(args []string, w io.Writer) error {
 		if f.NArg() != 0 || overrides {
 			return policy.Denied("Only active session rules are available")
 		}
-		var snap policy.Snapshot
-		if err := sessionReply(dir, []string{"rules"}, &snap); err != nil {
+		snap, err := proxy.SessionRules(dir)
+		if err != nil {
 			return err
-		}
-		if !validRulesReply(snap) {
-			return ipc.ErrUnavailable
 		}
 		return printRules(w, snap, *asJSON)
 	}
@@ -141,7 +123,7 @@ func Rules(args []string, w io.Writer) error {
 	}
 	if *preset != "" {
 		s, err := aws.Selection(*preset, *cluster, *deny)
-		if *diff || sel.explicit() || f.NArg() != 0 || err != nil {
+		if *diff || *grant != "" || f.NArg() != 0 || err != nil {
 			return policy.UsageError(rulesUsage)
 		}
 		return printRules(w, s.Rules("hypothetical"), *asJSON)
@@ -153,30 +135,23 @@ func Rules(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return hostRules(home, cwd, *sel, f.Arg(0), *diff, *asJSON, w)
+	return hostRules(home, cwd, *grant, f.Arg(0), *diff, *asJSON, w)
 }
 
-func hostRules(home, cwd string, s selector, provider string, diff, asJSON bool, w io.Writer) error {
+func hostRules(home, cwd, grant, provider string, diff, asJSON bool, w io.Writer) error {
 	var review settings.Review
 	var err error
 	switch {
-	case provider == "" && !s.explicit():
-		if !diff {
-			scope, err := settings.LaunchScope(home, cwd)
-			if err != nil {
-				return err
-			}
-			return printRules(w, scope.Rules("checkout"), asJSON)
+	case provider == "" && grant == "" && !diff:
+		g, err := checkoutAccess(home, cwd)
+		if err != nil {
+			return err
 		}
+		return printRules(w, g.Rules("checkout"), asJSON)
+	case provider == "" && grant == "":
 		_, review, err = settings.ReviewCheckout(home, cwd)
-	case provider == "changes" && !diff:
-		grants, e := s.load(home, cwd, provider)
-		if e != nil {
-			return e
-		}
-		return printRules(w, grants.Rules("grant"), asJSON)
-	case s.grant != "" && s.ecs == "" && s.kube == "":
-		review, err = settings.ReviewGrant(home, provider, s.grant)
+	case grant != "":
+		review, err = settings.ReviewGrant(home, provider, grant)
 	default:
 		return policy.UsageError(rulesUsage)
 	}
@@ -190,10 +165,6 @@ func hostRules(home, cwd string, s selector, provider string, diff, asJSON bool,
 		return settings.ErrChanged
 	}
 	return printRules(w, review.Current, asJSON)
-}
-
-func validRulesReply(s policy.Snapshot) bool {
-	return s.Scope.Source == "session" && s.Scope.Account == "" && !s.Scope.RolePinned && s.Valid()
 }
 
 func printRules(w io.Writer, s policy.Snapshot, asJSON bool) error {

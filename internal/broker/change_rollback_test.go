@@ -22,7 +22,7 @@ import (
 )
 
 func (f *changeFixture) factory(_ context.Context, home string, j *audit.Journal, _ changes.Plan) *changeQueue {
-	return &changeQueue{home: home, j: j, restore: f.q.restore}
+	return &changeQueue{home: home, j: j, changeTarget: &changeTarget{restore: f.q.restore}}
 }
 
 func rollbackLine(id string) io.Reader {

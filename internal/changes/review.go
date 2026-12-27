@@ -16,7 +16,7 @@ import (
 )
 
 func (p Plan) Valid() bool {
-	if !p.current() || !IDPattern.MatchString(p.ID) || !policy.JournalName.MatchString(p.Session) || !filepath.IsAbs(p.Workspace) ||
+	if !p.current() || p.AccessDigest != "" && !policy.DigestPattern.MatchString(p.AccessDigest) || !IDPattern.MatchString(p.ID) || !policy.JournalName.MatchString(p.Session) || !filepath.IsAbs(p.Workspace) ||
 		!slices.Contains(policy.Launchers, p.Agent) || p.Created.IsZero() ||
 		len(p.Steps) < 1 || len(p.Steps) > MaxSteps {
 		return false
@@ -78,6 +78,9 @@ func (d Decision) Valid() bool {
 func (p Plan) RenderScopes(out *strings.Builder) {
 	fmt.Fprintf(out, "Request %s · %s v%d · %s\n", p.Request, p.Rule.ID, p.Rule.Revision, p.Rule.Source)
 	fmt.Fprintf(out, "Effective policy %s\n", p.PolicyDigest)
+	if p.AccessDigest != "" {
+		fmt.Fprintf(out, "Session access %s\n", p.AccessDigest)
+	}
 	for _, ref := range p.Strategies {
 		fmt.Fprintf(out, "Strategy · %s v%d\n", ref.ID, ref.Revision)
 	}

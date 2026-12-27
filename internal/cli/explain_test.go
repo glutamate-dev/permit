@@ -126,7 +126,7 @@ func TestExplainScope(t *testing.T) {
 func TestExplainCheckout(t *testing.T) {
 	var out bytes.Buffer
 	home, cwd := t.TempDir(), t.TempDir()
-	cmd := strings.Fields("ecs list-services --cluster demo")
+	cmd := strings.Fields("aws ecs list-services --cluster demo")
 	if err := explainCheckout(home, cwd, cmd, &out, true); err == nil || !strings.Contains(err.Error(), "hypothetical") || out.Len() != 0 {
 		t.Fatal(err, out.String())
 	}
@@ -167,8 +167,6 @@ func TestExplainCheckout(t *testing.T) {
 func TestExplainActiveSession(t *testing.T) {
 	home, cwd, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("PERMIT_SESSION", dir)
-	t.Setenv("PERMIT_ECS_CLUSTER", "*")
-	t.Setenv("PERMIT_MODE", "live")
 	s := testfixture.Scope
 	s.RoleID = "AROA12345678901234567"
 	j, err := audit.Start(home, cwd, "codex", s)
@@ -188,7 +186,7 @@ func TestExplainActiveSession(t *testing.T) {
 		if strings.Contains(strings.Join(args, " "), "privateQuery") {
 			t.Error("client sent query to the broker")
 		}
-		data, err := b.Tracked(args, j)
+		data, err := b.Handle(args, j)
 		if err != nil {
 			return ipc.Reply{Error: err.Error()}
 		}
@@ -237,7 +235,7 @@ func TestExplainActiveSession(t *testing.T) {
 }
 
 func TestExplainRejectsInvalidReply(t *testing.T) {
-	cmd := strings.Fields("ecs list-clusters")
+	cmd := strings.Fields("aws ecs list-clusters")
 	for _, change := range []func(*access.Explanation){
 		func(e *access.Explanation) { e.Offline = false },
 		func(e *access.Explanation) { e.Scope = nil },
@@ -248,7 +246,7 @@ func TestExplainRejectsInvalidReply(t *testing.T) {
 		func(e *access.Explanation) { e.Reason = "hidden\x1b[2J" },
 		func(e *access.Explanation) { e.Fields = []string{"hidden\n"} },
 	} {
-		e := explainAWS(testfixture.Scope, cmd, "session")
+		e := access.Explain((access.Grants{AWS: &testfixture.Scope}).Preview(cmd, "session"))
 		change(&e)
 		if e.ValidReply("ecs list-clusters") {
 			t.Fatal("accepted invalid preview", e)

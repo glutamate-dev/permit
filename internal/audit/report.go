@@ -24,6 +24,7 @@ type ActionCount struct {
 
 type SessionSummary struct {
 	Changes   []changes.Receipt `json:"changes,omitempty"`
+	current   *Effective
 	progress  map[string]changes.Progress
 	proposals map[string]*proposalTrace
 	SessionInfo
@@ -73,7 +74,7 @@ func (i SessionInfo) valid() bool {
 	switch i.Provider {
 	case "kubectl", "git":
 		return local && slices.Contains(policy.Launchers, i.Agent)
-	case "changes", "mysql", "redshift":
+	case "session", "changes", "mysql", "redshift":
 		return (local || aws) && slices.Contains(policy.Launchers, i.Agent)
 	case "":
 		return aws && (slices.Contains(policy.Launchers, i.Agent) || i.Agent == "console" || i.Agent == "inspect")
@@ -144,6 +145,35 @@ func Quantity(n int, noun string) string {
 	return fmt.Sprintf("%d %s", n, noun)
 }
 
+func scopeText(scope policy.Scope) string {
+	var out strings.Builder
+	for _, field := range []struct{ label, value string }{
+		{"preset", scope.Preset}, {"cluster", scope.Cluster}, {"grant", scope.Grant},
+		{"namespace", scope.Namespace}, {"database", scope.Database}, {"remote", scope.Remote},
+	} {
+		if field.value != "" {
+			fmt.Fprintf(&out, " · %s %s", field.label, field.value)
+		}
+	}
+	return out.String()
+}
+
+// Name what a session could reach when it started.
+func (e *Effective) providers() string {
+	var names []string
+	for _, p := range []struct{ prefix, label string }{
+		{"aws.", "AWS"}, {"kube.", "Kubernetes"}, {"mysql.", "MySQL"}, {"redshift.", "Redshift"}, {"git.", "Git"}, {"changes.propose", "Proposals"},
+	} {
+		if slices.ContainsFunc(e.Rules, func(r policy.Ref) bool { return strings.HasPrefix(r.ID, p.prefix) }) {
+			names = append(names, p.label)
+		}
+	}
+	if len(names) == 0 {
+		return "No access"
+	}
+	return strings.Join(names, " + ")
+}
+
 func (r Report) Text() string {
 	var out strings.Builder
 	if r.Since.IsZero() {
@@ -167,6 +197,8 @@ func (r Report) Text() string {
 			mode = "Kubernetes"
 		} else if s.Provider == "git" {
 			mode = "Git"
+		} else if s.Provider == "session" {
+			mode = s.Effective.providers()
 		} else if s.Provider == "changes" {
 			mode = "Change sets"
 			if s.Account != "" {
@@ -175,7 +207,7 @@ func (r Report) Text() string {
 		}
 		fmt.Fprintf(&out, "\n%s  %s · %s · %s · %s\n", s.Last.Format("02 Jan 15:04"), labels[s.Agent], s.Project, mode, s.State)
 		fmt.Fprintf(&out, "  %s · %d blocked", Quantity(s.Reads, "read"), s.Blocked)
-		if s.Provider == "changes" || s.Provider == "git" {
+		if s.Provider == "changes" || s.Provider == "git" || s.Writes > 0 {
 			fmt.Fprintf(&out, " · %s accepted", Quantity(s.Writes, "write"))
 			if s.Restores > 0 {
 				fmt.Fprintf(&out, " including %s", Quantity(s.Restores, "restore"))
@@ -198,15 +230,11 @@ func (r Report) Text() string {
 			if s.Effective != nil {
 				fmt.Fprint(&out, "  Effective policy ", s.Effective.Digest)
 				scope := s.Effective.Scope
-				for _, field := range []struct{ label, value string }{
-					{"preset", scope.Preset}, {"cluster", scope.Cluster}, {"grant", scope.Grant},
-					{"namespace", scope.Namespace}, {"database", scope.Database}, {"remote", scope.Remote},
-				} {
-					if field.value != "" {
-						fmt.Fprintf(&out, " · %s %s", field.label, field.value)
-					}
-				}
+				out.WriteString(scopeText(scope))
 				out.WriteByte('\n')
+				for _, name := range sortedKeys(s.Effective.Scopes) {
+					fmt.Fprintf(&out, "    %s%s\n", name, scopeText(s.Effective.Scopes[name]))
+				}
 			}
 			for _, e := range s.Events {
 				fmt.Fprintln(&out, e.text())

@@ -78,6 +78,9 @@ func workspaceCommand(args []string, w io.Writer) error {
 		ui.ShowDiff(review)
 		return ui.Run()
 	}
+	if command == "console" && errors.Is(err, settings.ErrNoSettings) {
+		return console.NewPermissions(home, cwd).Run()
+	}
 	if ui && errors.Is(err, settings.ErrNoSettings) {
 		form, err := console.FirstSetup(home, cwd, command == "setup")
 		if err != nil {

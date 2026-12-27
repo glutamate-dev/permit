@@ -36,8 +36,21 @@ func (r Rule) Valid() bool {
 	return true
 }
 
+// ValidScopes checks per-provider limits recorded beside a combined scope.
+func ValidScopes(scopes map[string]Scope, source string) bool {
+	for name, scope := range scopes {
+		if !identifier.MatchString(name) || !scope.Valid() || scope.Source != source {
+			return false
+		}
+	}
+	return len(scopes) <= 16
+}
+
 func (s Snapshot) Valid() bool {
 	if s.Schema != Schema || !s.Scope.Valid() || len(s.Rules) > 512 || !slices.IsSorted(s.Excluded) {
+		return false
+	}
+	if !ValidScopes(s.Scopes, s.Scope.Source) {
 		return false
 	}
 	for i, r := range s.Rules {

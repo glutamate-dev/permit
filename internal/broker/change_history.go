@@ -23,7 +23,7 @@ func changeStatus(w io.Writer, home, id string) error {
 		return err
 	}
 	for _, s := range r.Sessions {
-		if s.Provider != "changes" {
+		if s.Provider != "changes" && s.Provider != "session" {
 			continue
 		}
 		for _, receipt := range s.Changes {

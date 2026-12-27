@@ -68,6 +68,17 @@ func LocalCluster(input string) string {
 	}
 }
 
+// LabelCluster reverses ClusterLabel for a scope read from a snapshot.
+func LabelCluster(label string) string {
+	switch label {
+	case ClusterLabel(""):
+		return ""
+	case ClusterLabel("*"):
+		return "*"
+	}
+	return label
+}
+
 func ClusterInput(cluster string) string {
 	switch cluster {
 	case "":

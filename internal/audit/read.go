@@ -59,6 +59,7 @@ func summarize(f *os.File, timeline bool, request, change string) (SessionSummar
 			}
 			s.Start, s.Last = e.At, e.At
 			s.SessionInfo = *e.Session
+			s.current = s.Effective
 			return nil
 		}
 		if ended && (e.Change == nil || e.Change.Manual == "") {
@@ -73,7 +74,14 @@ func summarize(f *os.File, timeline bool, request, change string) (SessionSummar
 			s.Last = e.At
 			return nil
 		}
-		if e.Decision != nil && !s.Effective.matches(*e.Decision) {
+		if e.Access != nil {
+			s.current = e.Access
+			if matched && timeline && request == "" && change == "" {
+				s.Events = append(s.Events, e)
+			}
+			return nil
+		}
+		if e.Decision != nil && !s.current.matches(*e.Decision) {
 			return ErrHistory
 		}
 		if err := s.linkProposal(e); err != nil {
@@ -219,6 +227,10 @@ func (s *SessionSummary) change(request string, a changes.Event, timeline bool) 
 
 func (e Event) text() string {
 	var out strings.Builder
+	if e.Access != nil {
+		fmt.Fprintf(&out, "  %s  access changed · %s · policy %s", e.At.UTC().Format("15:04:05"), Quantity(len(e.Access.Rules), "rule"), e.Access.Digest)
+		return out.String()
+	}
 	fmt.Fprintf(&out, "  %s  %s  ", e.At.UTC().Format("15:04:05"), e.Request)
 	switch e.Kind {
 	case "decision":

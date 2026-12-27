@@ -22,22 +22,30 @@ import (
 type queuedChange struct {
 	plan          changes.Plan
 	key           string
+	target        *changeTarget
 	confirmedZero []changes.Confirmation
 	changes.Progress
 }
 
 type changeQueue struct {
-	home              string
-	j                 *audit.Journal
-	base              changes.Plan
-	handle            requestHandler
-	inspect           func(changes.Spec, time.Time) (changes.Prepared, error)
-	restore           func(changes.Restoration, time.Time) (changes.Prepared, error)
+	home             string
+	j                *audit.Journal
+	workspace, agent string
+	*changeTarget    // for new proposals
+	handle           requestHandler
+	// allowed reports whether the operator still permits this pending plan.
+	allowed           func(changes.Plan) bool
 	timeout, interval time.Duration
 	// The broker serializes agent submissions. A separate worker consumes
 	// human decisions so that approval and execution don't block reads.
 	mu      sync.Mutex
 	entries []*queuedChange
+}
+
+func (q *changeQueue) used() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.entries) > 0
 }
 
 func (q *changeQueue) receipt(id string) (*changes.Receipt, error) {
@@ -84,14 +92,13 @@ func (q *changeQueue) propose(ctx context.Context, specs []changes.Spec, t *audi
 	if q.j == nil {
 		return nil, audit.ErrHistory
 	}
-	key := changes.Digest(specs)
+	key := changes.Digest([]any{specs, q.scopeDigest()})
 	if id, err := q.existing(key); err != nil {
 		return nil, err
 	} else if id != "" {
 		return q.receipt(id)
 	}
-	p := q.base
-
+	p := changes.Plan{Workspace: q.workspace, Agent: q.agent, Kube: q.kube, ECS: q.ecs, AccessDigest: t.PolicyDigest()}
 	p.ID = "cs-" + strings.ToLower(rand.Text()[:16])
 	p.Session = filepath.Base(q.j.File.Name())
 	p.Created = time.Now().UTC()
@@ -115,7 +122,7 @@ func (q *changeQueue) propose(ctx context.Context, specs []changes.Spec, t *audi
 	if ctx.Err() != nil || !p.Valid() {
 		return nil, changes.ErrChangeState
 	}
-	e := &queuedChange{plan: p, key: key}
+	e := &queuedChange{plan: p, key: key, target: q.changeTarget}
 	if err := q.update(e, -1, "pending"); err != nil {
 		return nil, err
 	}
@@ -249,6 +256,12 @@ func (q *changeQueue) poll(ctx context.Context) {
 	for _, e := range q.pending() {
 		if ctx.Err() != nil {
 			return
+		}
+		// Checked before the decision, so switching proposals off always wins
+		// over an approval that has not started yet.
+		if q.allowed != nil && !q.allowed(e.plan) {
+			q.finish(e, "cancelled", "")
+			continue
 		}
 		path, err := settings.GrantFile(q.home, "decision", e.plan.ID)
 		if err != nil {

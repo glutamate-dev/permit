@@ -12,7 +12,7 @@ import (
 
 func (q *changeQueue) recheck(e *queuedChange, index int) (changes.Prepared, error) {
 	want := e.plan.Steps[index]
-	actual, err := q.inspect(want.Spec, e.plan.Created)
+	actual, err := e.target.inspect(want.Spec, e.plan.Created)
 	if err != nil {
 		// The same operation already passed inspection. A changed family,
 		// image repository or login is drift. An unreadable target is not

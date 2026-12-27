@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ type Event struct {
 	At            time.Time         `json:"at"`
 	Kind          string            `json:"kind"`
 	Session       *SessionInfo      `json:"session,omitempty"`
+	Access        *Effective        `json:"access,omitempty"` // replaces the rules in force
 	Request       string            `json:"request,omitempty"`
 	Decision      *policy.Decision  `json:"decision,omitempty"`
 	Call          int               `json:"call,omitempty"`
@@ -48,10 +50,12 @@ type Effective struct {
 	Scope    policy.Scope `json:"scope"`
 	Rules    []policy.Ref `json:"rules"`
 	Excluded []string     `json:"excluded,omitempty"`
+
+	Scopes map[string]policy.Scope `json:"scopes,omitempty"`
 }
 
 func Evidence(s policy.Snapshot) *Effective {
-	e := &Effective{Digest: s.Digest(), Scope: s.Scope, Excluded: slices.Clone(s.Excluded)}
+	e := &Effective{Digest: s.Digest(), Scope: s.Scope, Excluded: slices.Clone(s.Excluded), Scopes: maps.Clone(s.Scopes)}
 	for _, r := range s.Rules {
 		e.Rules = append(e.Rules, r.Ref)
 	}
@@ -65,12 +69,13 @@ func (e *Effective) clone() *Effective {
 	copy := *e
 	copy.Rules = slices.Clone(e.Rules)
 	copy.Excluded = slices.Clone(e.Excluded)
+	copy.Scopes = maps.Clone(e.Scopes)
 	return &copy
 }
 
 func (e *Effective) valid() bool {
 	if e == nil || !policy.DigestPattern.MatchString(e.Digest) || len(e.Rules) > 512 ||
-		!e.Scope.Valid() || e.Scope.Source != "session" {
+		!e.Scope.Valid() || e.Scope.Source != "session" || !policy.ValidScopes(e.Scopes, "session") {
 		return false
 	}
 	for i, ref := range e.Rules {
@@ -86,7 +91,7 @@ func (e *Effective) valid() bool {
 	return true
 }
 
-// A recorded authorization must be traceable to the exact start snapshot.
+// A recorded authorization must be traceable to the snapshot in force.
 // Denials may refer to a rule outside the grant or to an invalid request.
 func (e *Effective) matches(d policy.Decision) bool {
 	if e == nil || e.Digest != d.PolicyDigest {
@@ -110,7 +115,7 @@ func (e Event) valid() bool {
 	if e.Schema != Schema || e.At.IsZero() {
 		return false
 	}
-	if (e.Session != nil) != (e.Kind == "start") || (e.Decision != nil) != (e.Kind == "decision") ||
+	if (e.Session != nil) != (e.Kind == "start") || (e.Access != nil) != (e.Kind == "access") || (e.Decision != nil) != (e.Kind == "decision") ||
 		(e.Change != nil) != (e.Kind == "change") || (e.Git != nil || e.Partial || e.Services != 0 || e.ChangeID != "" || e.ChangeRequest != "") && e.Kind != "outcome" ||
 		(e.Call != 0 || e.Operation != "") && e.Kind != "operation" && e.Kind != "result" ||
 		e.Status != "" && e.Kind != "outcome" && e.Kind != "result" ||
@@ -120,6 +125,8 @@ func (e Event) valid() bool {
 	switch e.Kind {
 	case "start":
 		return e.Request == "" && e.Session.valid() && e.Session.Effective.valid()
+	case "access":
+		return e.Request == "" && e.Access.valid()
 	case "end", "error":
 		return e.Request == ""
 	}
@@ -187,9 +194,39 @@ func walk(r io.Reader, visit func(Event, int64) error) error {
 
 type Trace struct {
 	ID, Action string
+	policy     string
 	journal    *Journal
 	calls      int
 }
+
+// Authorize records a change to the operator's permissions before any
+// decision that relies on it. It reports whether the rules changed.
+func (j *Journal) Authorize(s policy.Snapshot) (bool, error) {
+	if j == nil || j.effective == nil {
+		return false, ErrHistory
+	}
+	if j.effective.Digest == s.Digest() {
+		return false, nil
+	}
+	next := Evidence(s)
+	if err := j.Append(Event{Kind: "access", Access: next}); err != nil {
+		return false, err
+	}
+	j.effective, j.changed = next, true
+	return true, nil
+}
+
+// TakeAccessChange reports a change once, with the next reply.
+func (j *Journal) TakeAccessChange() bool {
+	if j == nil || !j.changed {
+		return false
+	}
+	j.changed = false
+	return true
+}
+
+// PolicyDigest identifies the rules this request was decided under.
+func (t *Trace) PolicyDigest() string { return t.policy }
 
 // Begin synchronizes the broker decision before any provider I/O.
 func (j *Journal) Begin(d policy.Decision, names []policy.Resource) (*Trace, error) {
@@ -202,7 +239,7 @@ func (j *Journal) Begin(d policy.Decision, names []policy.Resource) (*Trace, err
 	if !j.effective.matches(d) {
 		return nil, ErrHistory
 	}
-	t := &Trace{Action: d.Action, ID: "rq-" + strings.ToLower(rand.Text()[:20]), journal: j}
+	t := &Trace{policy: d.PolicyDigest, Action: d.Action, ID: "rq-" + strings.ToLower(rand.Text()[:20]), journal: j}
 	if err := j.Append(Event{Kind: "decision", Request: t.ID, Decision: &d}); err != nil {
 		return nil, err
 	}

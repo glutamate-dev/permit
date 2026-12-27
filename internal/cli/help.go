@@ -4,6 +4,8 @@ const ConsoleUsage = `Permit  ·  Scoped reads and approved changes for coding a
 
   permit                       Open the console in a terminal
   permit console               Browse reads, launch agents and review activity
+  permit access                See and switch what agents may do here
+  permit access on|off ID...   Applies to running sessions at the next request
   permit setup                 Reuse a saved AWS scope or configure a new one
   permit setup --project       Review and bind .permit.json to this checkout
   permit rules --project [--diff] [--json]  Preview shared AWS rules offline
@@ -22,11 +24,11 @@ const ConsoleUsage = `Permit  ·  Scoped reads and approved changes for coding a
   permit explain [--json] REQUEST  Preview a decision offline
   permit policy --region NAME [--preset NAME] [--cluster NAME] [--deny IDS]
                                Print an IAM policy template for review
-  permit codex|claude|sh       Set up if needed and launch in a terminal
+  permit codex|claude|sh       Launch with whatever access is switched on
   permit local codex|claude|sh [task]
   permit shell-init --local
                                Print Bash/Zsh functions for native sessions
 
-Native sessions require macOS. Reads need a trusted kubectl context or AWS CLI v2 profile.
+Native sessions require macOS. Access needs a trusted kubectl context, AWS CLI v2 profile or Git login.
 Only requests sent to Permit are mediated. Restrict host permissions independently.
 `

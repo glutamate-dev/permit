@@ -12,25 +12,28 @@ with [TestServiceBatches](internal/broker/service_status_test.go). It shows
 how one summary becomes eight calls and one partial result.
 
 1. **Select authority on the host.** [Settings](internal/settings/approval.go)
-   loads the saved scope or named grant. The launcher binds it to a session.
-   A one-off AWS scope comes from explicit operator flags.
+   loads the saved scope or named grant. [LoadAccess](internal/settings/access.go)
+   resolves the operator's switches to grants for every request, so a running
+   session follows them. A stale grant disables only its provider. A one-off AWS scope comes from explicit operator flags.
    A [project binding](internal/settings/project.go) lets the working tree
    narrow a private AWS approval. [Within](internal/aws/permissions.go)
    checks identity, preset, cluster, exclusions and enabled operations.
    Neither the working tree nor the client environment can grant authority.
 2. **List and explain.** [Grants](internal/access/access.go) composes the
-   effective rules for that mode. `rules` shows this snapshot. `explain`
+   effective rules of every provider that is on. The first word of a request
+   selects the provider. `rules` shows this snapshot. `explain`
    runs the request compiler with no provider calls, journal entries or
    pending review. Git destination preview checks the branch rule without
    opening the checkout. The live path also validates the Git wire request.
 3. **Compile again at the boundary.** [Dispatch](internal/broker/dispatch.go)
-   chooses the provider using the host binding, checks current grants and
-   receives a typed request. A decision contains the rule revision, public
+   compiles against the grants just loaded and receives a typed request.
+   [Clients](internal/broker/clients.go) open on first use and never authorize. A decision contains the rule revision, public
    scope, condition, reason, next step and policy digest. Only the ephemeral
    request contains execution data such as SQL or a repository path.
 4. **Record and execute.** [Journal.Begin](internal/audit/trace.go)
-   checks that the session snapshot covers every authorized reference and
-   syncs the decision. A denial or usage error is terminal. Approved names
+   checks that the snapshot in force covers every authorized reference and
+   syncs the decision. After a switch, an `access` event with the new snapshot
+   is synced first. A denial or usage error is terminal. Approved names
    and provider operations have separate records. The broker returns data
    only after recording the outcome. A failed append stops protected work.
 5. **Follow the evidence.** [History](internal/audit/read.go) joins by
@@ -58,6 +61,7 @@ All paths in this table are under [internal/](internal).
 | Protected execution | [broker](internal/broker) | Bind authority, journal requests, run the review worker and private Git mirror |
 | Host clients | [broker/internal](internal/broker/internal) | Trusted process environment, AWS CLI, kubectl and database drivers including the RDS trust bundle |
 | Local files | [settings](internal/settings), [audit](internal/audit) | Private approvals, review records, typed history, reports and retention |
+| Operator switches | [settings/access.go](internal/settings/access.go), [cli](internal/cli/access.go), [console](internal/console/access.go) | Capabilities, rule exclusions, pinned grants and the Permissions page |
 | Native sandbox and exchange | [session](internal/session), [ipc](internal/ipc) | Launch profiles, workspace checks and one-shot file transport |
 | User interfaces | [cli](internal/cli), [cli/proxy](internal/cli/proxy), [console](internal/console), [display](internal/display) | Command routing, local formatting, terminal interaction and shared rule views |
 | Separate experiment | [observe](internal/observe) | Offline transcript import |
@@ -92,8 +96,9 @@ host and client can compare the same digest. The saved approval separately
 binds the private configuration. Neither digest authenticates a file.
 
 A new operation needs an explicit preset or grant. Every enabled dependency
-of a compound read must pass the same limits. A change launch narrows
-ordinary reads and permits proposals only for the selected platforms.
+of a compound read must pass the same limits. A new provider or rule also
+needs a capability in `settings/access.go`. Proposals are limited to the
+platforms that are switched on and, for ECS, to one cluster.
 A strategy cannot add a provider grant. A Git grant separately authorizes
 fast-forward pushes within its branch patterns.
 
@@ -109,6 +114,10 @@ The [queue](internal/broker/change_queue.go) turns a valid proposal into a
 private, immutable [plan](internal/changes/plan.go) after live inspection.
 Its digest covers the request ID, original session, exact scope, ordered
 operations, state fingerprints, policy identity and strategy references.
+The policy digest covers only what the plan depends on. A separate access
+digest links it to all rules of the session at submission. Each queued plan
+keeps the clients it was reviewed with. Switching proposals off cancels
+pending plans and lets a started one finish.
 The [host review](internal/broker/change_review.go) records one decision
 for this digest and a separate confirmation for each target whose forward
 or inverse count becomes zero. Feedback is available in the active session.

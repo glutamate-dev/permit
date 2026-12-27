@@ -14,12 +14,12 @@ import (
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
-const Usage = `Host commands · use the checkout root for save and run
+const Usage = `Host commands · use the checkout root for save and sessions
   permit git save NAME --branch PATTERN [--branch PATTERN ...] [--remote origin]
   permit git list
   permit git show NAME
-  permit git run NAME codex|claude|sh [agent options] [task]
   permit git revoke NAME
+  permit access on git [--grant NAME]
 A pattern is one branch or a prefix such as 'agent/*'. The grant approves every
 fast-forward push to those branches without another prompt. The host recreates
 new commits with your identity and signs them if commit.gpgSign is enabled.`

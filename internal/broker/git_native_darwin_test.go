@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/policy"
 	"github.com/glutamate-dev/permit/internal/session"
+	"github.com/glutamate-dev/permit/internal/settings"
 	"github.com/glutamate-dev/permit/internal/testfixture"
 )
 
@@ -81,7 +83,7 @@ func TestNativeGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mode := session.Options{Git: gitAccess(s)}
+	mode := session.Options{}
 	path, err := os.MkdirTemp("/private/tmp", "permit-")
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +163,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// Cover the launcher itself, from the saved grant to the closed journal.
+// Cover the launcher itself, from saved switches to the closed journal. The
+// operator switches access off and on again while the session runs.
 func TestNativeGitLaunch(t *testing.T) {
 	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
 		t.Skip("opt-in native git test")
@@ -173,7 +176,19 @@ func TestNativeGitLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(f.home, "script")
-	if err := os.WriteFile(script, []byte("set -e\ngit switch -q -c agent/launch\necho work > work\ngit add work\ngit commit -q -m Work\ngit push\ngit push origin HEAD:other || test $? -eq 3\n"), 0600); err != nil {
+	if err := os.WriteFile(script, []byte(`set -e
+pause() { touch "$1.ready"; until [ -e "$1.done" ]; do sleep 0.05; done; }
+git fetch && exit 9 || test $? -eq 3
+pause on
+git switch -q -c agent/launch
+echo work > work
+git add work
+git commit -q -m Work
+git push
+git push origin HEAD:other && exit 10 || test $? -eq 3
+pause off
+git fetch && exit 11 || test $? -eq 3
+`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	in, err := os.Open(script)
@@ -184,15 +199,51 @@ func TestNativeGitLaunch(t *testing.T) {
 	old := os.Stdin
 	defer func() { os.Stdin = old }()
 	os.Stdin = in
-	if err = GitHost(f.home, f.workspace, []string{"run", "site", "sh"}, io.Discard); err != nil {
-		t.Fatal(err)
+	operator := make(chan error, 1)
+	stop := make(chan struct{})
+	go func() {
+		for _, step := range []struct {
+			name   string
+			change func() error
+		}{
+			{"on", func() error {
+				return settings.SwitchOn(f.home, f.workspace, []string{"git"}, settings.Choice{})
+			}},
+			{"off", func() error { return settings.SwitchOff(f.home, f.workspace, []string{"git"}) }},
+		} {
+			for {
+				if _, err := os.Stat(filepath.Join(f.workspace, step.name+".ready")); err == nil {
+					break
+				}
+				select {
+				case <-stop:
+					operator <- errors.New("session ended early")
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+			if err := step.change(); err != nil {
+				operator <- err
+				return
+			}
+			if err := os.WriteFile(filepath.Join(f.workspace, step.name+".done"), nil, 0600); err != nil {
+				operator <- err
+				return
+			}
+		}
+		operator <- nil
+	}()
+	err = RunSession(f.home, f.workspace, "sh", nil, io.Discard, nil)
+	close(stop)
+	if operatorErr := <-operator; err != nil || operatorErr != nil {
+		t.Fatal(err, operatorErr)
 	}
 	if tip := f.tip("agent/launch"); tip == "" || tip != f.git(f.workspace, "rev-parse", "HEAD") {
 		t.Fatal("launched session did not push", tip)
 	}
 	report := testfixture.Sessions(t, f.home)
 	i := slices.IndexFunc(report.Sessions, func(s audit.SessionSummary) bool { return s.Writes == 1 })
-	if i < 0 || report.Sessions[i].State != "closed" || report.Sessions[i].Blocked != 1 || report.Sessions[i].Provider != "git" {
+	if i < 0 || report.Sessions[i].State != "closed" || report.Sessions[i].Blocked != 3 || report.Sessions[i].Provider != "session" {
 		t.Fatalf("%+v", report)
 	}
 }

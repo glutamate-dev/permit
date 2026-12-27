@@ -14,7 +14,7 @@ import (
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
-// The host chooses one handler at launch. No request can switch providers.
+// The host chooses one handler at launch. No request can change its grants.
 type requestHandler func([]string, *audit.Journal) ([]byte, error)
 
 func (handle requestHandler) serve(ctx context.Context, dir *os.Root, log io.Writer, j *audit.Journal) {
@@ -35,7 +35,7 @@ func (handle requestHandler) server(log io.Writer, j *audit.Journal) ipc.Handler
 			return res
 		}
 		action := access.ActionName(args)
-		res.Notices = j.TakeNotices(args)
+		res.Notices, res.AccessChanged = j.TakeNotices(args), j.TakeAccessChange()
 		status := "ok"
 		if err != nil {
 			status = "failed"

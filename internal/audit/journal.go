@@ -28,6 +28,7 @@ type Journal struct {
 	Err          error
 	notify       bool
 	noticeOffset int64
+	changed      bool // the client has not seen the latest access change
 }
 
 type SessionInfo struct {
@@ -116,7 +117,7 @@ func OpenSession(home, cwd string, info SessionInfo) (*Journal, error) {
 		return nil, ErrHistory
 	}
 	info.Effective = info.Effective.clone()
-	j := &Journal{File: f, effective: info.Effective, notify: info.Provider == "changes"}
+	j := &Journal{File: f, effective: info.Effective, notify: info.Provider == "changes" || info.Provider == "session"}
 	project := filepath.Base(cwd)
 	if !aws.NamePattern.MatchString(project) {
 		project = "checkout"

@@ -37,18 +37,25 @@ func Rules(platforms ...string) []policy.Rule {
 			Fields:  []string{"maxTargets", "approvalRequired", "namespace", "ecsCluster"},
 			Example: "permit changes scope", Blocked: "permit changes approve ID",
 		},
-		policy.Rule{
-			Ref: policy.Builtin("changes.status", 1), Action: "changes status",
-			Capability: "changes.status", Effect: policy.Allow,
-			Limits:  []string{"current session only"},
-			Fields:  []string{"request", "id", "digest", "state", "steps", "feedback", "guidance"},
-			Example: "permit changes status ID", Blocked: "permit changes rollback ID",
-		},
+		StatusRule(),
 	)
 }
 
-// SessionRules intersects the explicit change launch with each grant.
-// Having a strategy installed does not add a platform to a session.
+// StatusRule stays available when proposals are switched off, so that an
+// agent can still learn the outcome of a set it already submitted.
+func StatusRule() policy.Rule {
+	return policy.Rule{
+		Ref: policy.Builtin("changes.status", 1), Action: "changes status",
+		Capability: "changes.status", Effect: policy.Allow,
+		Limits:  []string{"current session only"},
+		Fields:  []string{"request", "id", "digest", "state", "steps", "feedback", "guidance"},
+		Example: "permit changes status ID", Blocked: "permit changes rollback ID",
+	}
+}
+
+// SessionRules describes the authority one plan depends on. Its digest is
+// part of the plan and of retained recovery records, independent of any
+// other access the session has.
 func SessionRules(ecs *aws.Scope, k *kube.Grant, source string) policy.Snapshot {
 	scope := policy.Scope{Source: source}
 	var rules []policy.Rule
