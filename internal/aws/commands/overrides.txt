@@ -203,3 +203,8 @@ mask ec2 describe-vpn-connections VpnConnections[].Options.TunnelOptions[].PreSh
 # failed run without its states, and the text is JSON that masking can search.
 unmask stepfunctions describe-state-machine definition
 unmask stepfunctions describe-state-machine-for-execution definition
+
+# The answer holds a new long-lived login.
+credential iam create-access-key
+credential iam create-service-specific-credential
+credential iam reset-service-specific-credential

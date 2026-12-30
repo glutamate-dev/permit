@@ -73,10 +73,3 @@ not JSON PRIVATE
 		t.Error("found errors in nothing")
 	}
 }
-
-func TestRules(t *testing.T) {
-	s := Rules()
-	if !s.Valid() || len(s.Rules) != 2 || !Decide(RulePlan, nil).Valid() || !Decide(RuleApply, nil).Valid() || Decide(RuleApply, errPlan).ErrorValue() == nil {
-		t.Error(s)
-	}
-}

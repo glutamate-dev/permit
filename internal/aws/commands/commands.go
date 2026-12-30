@@ -4,9 +4,8 @@
 package commands
 
 import (
-	"crypto/sha256"
 	_ "embed"
-	"fmt"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -61,7 +60,7 @@ func (c Class) Meaning() string {
 	case Local:
 		return "works on this computer's files, login or network"
 	}
-	return "is unknown to this version of Permit, so it counts as a change"
+	return "is unknown to this version of Permit"
 }
 
 type kind byte
@@ -83,8 +82,8 @@ type Option struct {
 type Command struct {
 	Name    string // such as "ecs describe-services" or "ecs wait services-stable"
 	Class   Class
-	Options []Option // for reads only
-	Masks   []string // response fields that hold secrets, for reads only
+	Options []Option
+	Masks   []string // response fields that hold secrets
 	// Label is AWS's own opinion: r, w, p for permission management, ? for
 	// none and - for commands that exist only in the CLI. Upper case marks a
 	// reviewed exception.
@@ -107,21 +106,18 @@ func Version() string {
 	return version
 }
 
-// Digest identifies the exact set of commands and classes.
-var Digest = sync.OnceValue(func() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data)))[:12] })
-
-// Reads lists the service operations that a session can run.
-func Reads(service string) []string {
-	var names []string
+// Operations lists the operations of one service with their classes.
+func Operations(service string) []Command {
+	var list []Command
 	for _, line := range strings.Split(sections()[service], "\n") {
-		if words := strings.Fields(line); len(words) > 2 && Class(words[1]) == Read && words[2] != "-" {
-			names = append(names, service+" "+words[0])
+		if words := strings.Fields(line); len(words) > 2 && words[2] != "-" {
+			list = append(list, Command{Name: service + " " + words[0], Class: Class(words[1]), Label: words[2][0]})
 		}
 	}
-	return names
+	return list
 }
 
-// Syntax shows how to call a read.
+// Syntax shows how to call a command.
 func (c Command) Syntax() string {
 	text := c.Name
 	for _, o := range c.Options {
@@ -150,6 +146,7 @@ func Services() []string {
 	for name := range sections() {
 		names = append(names, name)
 	}
+	slices.Sort(names)
 	return names
 }
 

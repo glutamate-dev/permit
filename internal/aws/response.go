@@ -28,13 +28,12 @@ func Truncated(response map[string]json.RawMessage) bool {
 	return json.Unmarshal(response["DistributionList"], &list) == nil && list.IsTruncated
 }
 
-// Masked returns the full response without recognized secrets. Only the
-// reviewed names from it may enter history.
-func (r Read) Masked(data []byte) ([]byte, error) {
+// Masked returns the full response without recognized secrets.
+func (c Command) Masked(data []byte) ([]byte, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
-		return []byte("{}"), nil // some reads answer only with success
+		return []byte("{}"), nil // some commands answer only with success
 	}
-	clean, hidden, err := mask.Response(data, r.Masks)
+	clean, hidden, err := mask.Response(data, c.Masks)
 	if err != nil {
 		return nil, err
 	}

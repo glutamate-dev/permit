@@ -3,74 +3,153 @@ package ipc
 import (
 	"context"
 	"encoding/json"
-	"io"
+	"errors"
 	"os"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/glutamate-dev/permit/internal/bounded"
 )
 
-const MaxRequest = 8192
+type Handler func(context.Context, Request) (json.RawMessage, error)
 
-type Handler func([]string) Reply
+const parallel = 8
 
-func (handle Handler) Serve(ctx context.Context, dir *os.Root) {
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			d, err := dir.Open(".")
-			if err != nil {
-				return
-			}
-			entries, _ := d.ReadDir(-1)
-			d.Close()
-			for _, e := range entries {
-				if ctx.Err() != nil {
-					return
-				}
-				if e.Type().IsRegular() && RequestName.MatchString(e.Name()) {
-					handle.Process(dir, e.Name())
-				}
-			}
+var ErrRunning = errors.New("another helper is already running")
+
+// Serve answers requests until the context ends. macOS clears old files from
+// this place, so the directory can disappear and is then created again.
+func Serve(ctx context.Context, dir string, handle Handler) error {
+	slots := make(chan struct{}, parallel)
+	for ctx.Err() == nil {
+		if err := serve(ctx, dir, handle, slots); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
-func (handle Handler) Process(dir *os.Root, name string) {
-	if !RequestName.MatchString(name) {
-		return
+func serve(ctx context.Context, dir string, handle Handler, slots chan struct{}) error {
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
 	}
-	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if !private(dir) {
+		return errors.New(dir + " belongs to someone else. Permit does not use it")
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "helper"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
-		return
+		return err
 	}
-	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() {
-		f.Close()
-		return
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return ErrRunning
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, MaxRequest+1))
-	f.Close()
-	current, statErr := dir.Lstat(name)
-	if statErr != nil || !os.SameFile(opened, current) || dir.Remove(name) != nil {
-		return
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
 	}
-	var req Request
-	res := Reply{Error: "invalid or expired Permit request"}
-	if err == nil && len(raw) <= MaxRequest && bounded.DecodeJSON(raw, &req) == nil && len(req.Args) > 0 {
-		if age := time.Since(req.Sent); age >= 0 && age < 45*time.Second {
-			res = handle(req.Args)
+	defer root.Close()
+	changed, stop := watch(dir)
+	defer stop()
+	tidied := time.Time{}
+	for ctx.Err() == nil {
+		// The lock must still be the one that clients look at.
+		held, err := lock.Stat()
+		seen, err2 := os.Lstat(filepath.Join(dir, "helper"))
+		if err != nil || err2 != nil || !os.SameFile(held, seen) {
+			return nil
 		}
+		d, err := root.Open(".")
+		if err != nil {
+			return nil
+		}
+		entries, _ := d.ReadDir(-1)
+		d.Close()
+		tidy := time.Since(tidied) > time.Minute
+		for _, e := range entries {
+			if tidy && e.Name() != "helper" {
+				if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 10*time.Minute {
+					root.Remove(e.Name())
+					continue
+				}
+			}
+			if !e.Type().IsRegular() || !requestName.MatchString(e.Name()) {
+				continue
+			}
+			req, err := take(root, e.Name())
+			if err != nil {
+				continue
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return nil
+			}
+			name := e.Name() + ".reply"
+			// The directory may be replaced while this runs.
+			go func() {
+				defer func() { <-slots }()
+				answer(filepath.Join(dir, name), req, func() (json.RawMessage, error) { return handle(ctx, req) })
+			}()
+		}
+		if tidy {
+			tidied = time.Now()
+		}
+		changed()
 	}
-	out, err := dir.OpenFile(name+".reply", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	return nil
+}
+
+// take reads a request and removes it, so that it is handled once.
+func take(root *os.Root, name string) (Request, error) {
+	var req Request
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return req, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return req, err
+	}
+	if err := root.Remove(name); err != nil {
+		return req, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > maxRequest {
+		return req, nil
+	}
+	raw := make([]byte, st.Size())
+	n, _ := f.Read(raw)
+	if bounded.DecodeJSON(raw[:n], &req) != nil {
+		return Request{}, nil
+	}
+	return req, nil
+}
+
+func answer(path string, req Request, handle func() (json.RawMessage, error)) {
+	var reply Reply
+	if age := time.Since(req.Sent); len(req.Args) == 0 || age < 0 || age > expiry {
+		reply.Error = "The request to Permit was damaged or too old"
+	} else if data, err := handle(); err == nil {
+		reply.Data = data
+	} else if !errors.As(err, &reply.Problem) {
+		reply.Error = err.Error()
+	}
+	if !reply.valid() {
+		reply = Reply{Error: "Permit could not show this answer"}
+	}
+	data, err := json.Marshal(reply)
 	if err != nil {
 		return
 	}
-	defer out.Close()
-	json.NewEncoder(out).Encode(res)
+	// Rename, so that the caller never reads half of it.
+	tmp, err := os.CreateTemp(filepath.Dir(path), "reply-")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); errors.Join(err, tmp.Close()) == nil {
+		os.Rename(tmp.Name(), path)
+	}
 }

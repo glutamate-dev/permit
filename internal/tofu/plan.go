@@ -19,7 +19,6 @@ import (
 	"unicode"
 
 	"github.com/glutamate-dev/permit/internal/aws/mask"
-	"github.com/glutamate-dev/permit/internal/policy"
 )
 
 type Action string
@@ -244,19 +243,7 @@ func (p Plan) Count(a Action) int {
 // Destroys counts resources that stop existing, if only for a moment.
 func (p Plan) Destroys() int { return p.Count(Delete) + p.Count(Replace) }
 
-// Names returns the changed resources for history. Instance keys can hold any
-// text and stay out.
-func (p Plan) Names() []policy.Resource {
-	var names []policy.Resource
-	for _, c := range p.Changes {
-		r := policy.Resource{Kind: string(c.Action), Name: withoutKeys(c.Address)}
-		if r.Valid() && !slices.Contains(names, r) {
-			names = append(names, r)
-		}
-	}
-	return names
-}
-
+// withoutKeys drops instance keys from an address, since they can hold any text.
 func withoutKeys(address string) string {
 	var out strings.Builder
 	quoted, depth := false, 0

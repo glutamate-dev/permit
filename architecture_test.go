@@ -10,20 +10,17 @@ import (
 	"testing"
 )
 
-// Rules, previews and rollout decisions must be testable offline. Check
-// production imports only. Integration tests can use the real host bindings.
-func TestPermissionDependencies(t *testing.T) {
+// What an agent may do and what it is told must be testable offline.
+func TestDecisionsHaveNoIO(t *testing.T) {
 	const project = "github.com/glutamate-dev/permit/internal/"
 	dependencies := map[string][]string{
 		"policy":       nil,
 		"aws":          {"aws/commands", "aws/mask", "policy"},
 		"aws/commands": {"policy"},
 		"aws/mask":     nil,
-		"changes":      {"aws", "policy"},
-		"aws/ecs":      {"aws", "changes", "policy"},
-		"access":       {"aws", "changes", "policy"},
-		"trail":        nil,
-		"tofu":         {"aws/mask", "policy"},
+		"tofu":         {"aws/mask"},
+		"request":      {"aws", "aws/commands", "tofu"},
+		"guide":        {"aws", "aws/mask", "request", "tofu"},
 	}
 	for pkg, allowed := range dependencies {
 		t.Run(pkg, func(t *testing.T) {
@@ -45,11 +42,11 @@ func TestPermissionDependencies(t *testing.T) {
 						t.Fatal(err)
 					}
 					if dep, local := strings.CutPrefix(path, project); local && !slices.Contains(allowed, dep) {
-						t.Errorf("%s imports %s outside its decision dependencies", name, dep)
+						t.Errorf("%s imports %s but should not", name, dep)
 					}
 					switch path {
 					case "os", "os/exec", "syscall", "net", "net/http":
-						t.Errorf("%s imports %s, move host I/O to the broker", name, path)
+						t.Errorf("%s imports %s, but should do no I/O", name, path)
 					}
 				}
 			}

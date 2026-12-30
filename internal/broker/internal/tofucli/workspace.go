@@ -256,7 +256,7 @@ func (w *Workspace) checkNames() error {
 	return nil
 }
 
-var ErrLockChanged = errors.New("the provider lock file differs from the approved one. Review it with permit setup --project")
+var ErrLockChanged = errors.New("the provider lock file differs from the approved one. Run permit plan again")
 
 func (w *Workspace) checkLock(want string) error {
 	data, err := os.ReadFile(filepath.Join(w.dir, LockFile))

@@ -129,7 +129,7 @@ func TestParse(t *testing.T) {
 		"ecs wait services-stable --cluster demo --services api":           "ecs wait services-stable --cluster=demo --services api",
 		"s3 ls s3://bucket/prefix --recursive":                             "s3 ls s3://bucket/prefix --recursive",
 	} {
-		call, err := Parse(strings.Fields(line), "eu-central-1")
+		call, err := Parse(strings.Fields(line))
 		if got := strings.Join(call.Args(), " "); err != nil || got != want {
 			t.Errorf("%s\n got %s %v", line, got, err)
 		}
@@ -139,8 +139,13 @@ func TestParse(t *testing.T) {
 		"ecs describe-services --clust demo --services a",       // the CLI accepts shortened names
 		"ecs list-clusters --endp http://localhost",             // also for global options
 		"ecs list-clusters --endpoint-url http://localhost",     // another server
-		"ecs list-clusters --profile admin",                     // another login
-		"ecs list-clusters --region us-east-1",                  // another region
+		"ecs list-clusters --profile a --profile b",             //
+		"ecs list-clusters --profile -x",                        //
+		"ecs list-clusters --region nowhere",                    //
+		"ecs update-service --service x --servic y",             // changes are checked the same way
+		"ecs update-service --service x --cli-input-json {}",    //
+		"ecs update-service",                                    // --service is required
+		"ecs invent-service --x",                                //
 		"ecs list-clusters --region",                            //
 		"ecs list-clusters --debug",                             // prints request details
 		"ecs list-clusters --no-verify-ssl",                     //
@@ -158,19 +163,28 @@ func TestParse(t *testing.T) {
 		"ec2 describe-instances --dry-run=yes",                  //
 		"s3 ls one two",                                         //
 	} {
-		if call, err := Parse(strings.Fields(line), "eu-central-1"); err == nil {
+		if call, err := Parse(strings.Fields(line)); err == nil {
 			t.Errorf("%q became %q", line, call.Args())
 		}
 	}
 	for _, args := range [][]string{{"iam", "list-roles", "--path-prefix", "a\x1b[31m"}, {"iam", "list-roles", "--path-prefix", strings.Repeat("a", maxArguments)}} {
-		if _, err := Parse(args, "eu-central-1"); err == nil {
+		if _, err := Parse(args); err == nil {
 			t.Errorf("%.40q", args)
 		}
 	}
-	// Only the name of a refused command survives.
-	call, err := Parse(strings.Fields("ssm put-parameter --name x --value hunter2"), "eu-central-1")
-	if err != nil || call.Class != Configuration || strings.Join(call.Args(), " ") != "ssm put-parameter" {
-		t.Error(call, err)
+	call, err := Parse(strings.Fields("--profile demo ecs update-service --service api --region us-east-1 --desired-count 2 --force-new-deployment"))
+	if got := strings.Join(call.Args(), " "); err != nil || call.Profile != "demo" || call.Region != "us-east-1" || got != "ecs update-service --service=api --desired-count=2 --force-new-deployment" {
+		t.Error(got, call.Profile, call.Region, err)
+	}
+	// A document can have several lines.
+	if _, err := Parse([]string{"iam", "put-role-policy", "--role-name", "r", "--policy-name", "p", "--policy-document", "{\n\t\"Version\": \"1\"\n}"}); err != nil {
+		t.Error(err)
+	}
+	// These would write a file on the host.
+	for _, line := range []string{"s3api get-object --bucket b --key k out", "lambda invoke --function-name f out", "s3api get-object --bucket b --key k --outfile=out"} {
+		if call, err := Parse(strings.Fields(line)); err == nil || call.Class == "" {
+			t.Error(line, err)
+		}
 	}
 }
 
@@ -197,29 +211,5 @@ func TestManualPaging(t *testing.T) {
 		if c.Bound(5); !slices.Equal(c.args, []string{"--max-items=5"}) {
 			t.Error(name, c.args)
 		}
-	}
-}
-
-func TestLocate(t *testing.T) {
-	for line, want := range map[string]Class{
-		"ec2 describe-instances": Read, "--region eu-central-1 ec2 --profile=x describe-instances --filters a": Read,
-		"s3 rm s3://demo/x": Delete, "s3 --debug rm s3://demo/x": Delete, "--no-paginate s3 rm s3://demo/x": Delete,
-		"--no-pag --prof x s3 rm s3://demo/x": Delete, "ec2 --out json terminate-instances --instance-ids i": Delete,
-		"ecs update-service --service help": Configuration, "lambda delete-function --function-name help": Delete,
-		"configure set region x": Local, "sso login --profile x": Local, "sts assume-role": Credential, "logs tail /x": Data,
-		"ecs wait services-stable": Read, "whoami": Unknown, "ec2 invent-things": Unknown, "--unknown s3 ls": Unknown, "--cli-auto-prompt": Unknown,
-	} {
-		if c, runs := Locate(strings.Fields(line)); !runs || c.Class != want {
-			t.Errorf("%s: %s %v", line, c.Class, runs)
-		}
-	}
-	for _, line := range []string{"", "help", "--version", "ec2", "configure", "ec2 help", "ec2 terminate-instances help", "s3 rm help", "--help"} {
-		if c, runs := Locate(strings.Fields(line)); runs {
-			t.Errorf("%q runs %+v", line, c)
-		}
-	}
-	// "help" is only a request for help as the last word.
-	if _, runs := Locate(strings.Fields("ec2 terminate-instances help --instance-ids i")); !runs {
-		t.Error("not checked")
 	}
 }

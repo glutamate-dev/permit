@@ -135,16 +135,13 @@ func TestText(t *testing.T) {
 	}
 }
 
-func TestNamesHoldNoKeys(t *testing.T) {
-	create := `{"actions":["create"],"before":null,"after":{}}`
-	p := parse(t, plan(
-		resource(`module.a[\"PRIVATE ] \\\" x\"].aws_x.y[0]`, create), resource(`aws_x.z[\"PRIVATE\"]`, create), resource(`aws_x.z[\"OTHER\"]`, create), resource("aws_x.same", `{"actions":["no-op"]}`)))
-	got := ""
-	for _, r := range p.Names() {
-		got += r.Kind + " " + r.Name + "\n"
-	}
-	if got != "create aws_x.z\ncreate module.a.aws_x.y\n" {
-		t.Errorf("%q", got)
+func TestAddressesWithoutKeys(t *testing.T) {
+	for address, want := range map[string]string{
+		`module.a["PRIVATE ] \" x"].aws_x.y[0]`: "module.a.aws_x.y", `aws_x.z["PRIVATE"]`: "aws_x.z", "aws_x.z (deposed 1)": "aws_x.z",
+	} {
+		if got := withoutKeys(address); got != want {
+			t.Errorf("%q", got)
+		}
 	}
 }
 

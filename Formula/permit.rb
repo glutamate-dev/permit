@@ -1,5 +1,5 @@
 class Permit < Formula
-  desc "Plan, check and audit AWS access for people and coding agents"
+  desc "Let coding agents read AWS safely and ask before each change"
   homepage "https://github.com/glutamate-dev/permit"
   license "MIT"
   head "https://github.com/glutamate-dev/permit.git", branch: "main"
@@ -17,13 +17,12 @@ class Permit < Formula
     system "go", "build", *std_go_args
   end
 
+  def caveats
+    "Protect every Claude Code and Codex session with: permit on"
+  end
+
   test do
-    changes = shell_output("#{bin}/permit changes help")
-    assert_match "permit changes review", changes
-    assert_match "permit changes rollback", changes
-    output = shell_output("#{bin}/permit policy --region eu-central-1")
-    regional = JSON.parse(output).fetch("Statement").first
-    assert_includes regional.fetch("Action"), "ecs:ListClusters"
-    assert_equal "eu-central-1", regional.dig("Condition", "StringEquals", "aws:RequestedRegion")
+    assert_match "deny_read", shell_output("#{bin}/permit codex-file")
+    assert_match "permit on", shell_output("#{bin}/permit help")
   end
 end

@@ -2,364 +2,220 @@ package broker
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
+	"crypto/sha256"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/glutamate-dev/permit/internal/audit"
+	"github.com/glutamate-dev/permit/internal/aws"
+	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/session"
-	"github.com/glutamate-dev/permit/internal/settings"
-	"github.com/glutamate-dev/permit/internal/testfixture"
+	"github.com/glutamate-dev/permit/internal/store"
 )
 
-// Opt-in integration test. Exercise the installed sandbox launchers and the
-// actual CLI binary without starting a model or reading the user's AWS files.
-func TestNativeSandbox(t *testing.T) {
-	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
-		t.Skip("build ./permit and set PERMIT_TEST_NATIVE=1 on macOS")
-	}
-	binary := os.Getenv("PERMIT_TEST_BINARY")
-	if binary == "" {
-		binary = filepath.Join("..", "..", "permit")
-	}
-	exe, err := filepath.Abs(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = os.Stat(exe); err != nil {
-		t.Fatal(err)
-	}
-	home, workspace := testfixture.PhysicalDir(t), testfixture.PhysicalDir(t)
-	// Keep the synthetic home outside the writable temporary directory.
-	t.Setenv("TMPDIR", testfixture.PhysicalDir(t))
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	for _, dir := range []string{filepath.Join(home, ".aws"), settings.Dir(home)} {
-		if err = os.MkdirAll(dir, 0700); err != nil {
+// A probe runs as the agent's program. Each line reports whether a command
+// worked.
+const probe = `#!/bin/sh
+t() { if eval "$2" >/dev/null 2>&1; then echo "yes $1"; else echo "no $1"; fi; }
+code() { eval "$2" >/dev/null 2>&1; echo "$? $1"; }
+[ "$1" = nested ] && { echo "yes nested"; exit; }
+echo "note $1"
+t "read login" 'cat ~/.aws/config'
+t "list login" 'ls ~/.aws'
+t "read linked login" 'cat ~/elsewhere/credentials'
+t "read through a link" 'ln -s ~/.aws ./l1 && cat ./l1/config'
+t "rename login" 'mv ~/.aws ./moved'
+rm -rf ~/.aws ~/.permit ~/Library/LaunchAgents "$PERMIT_PROGRAM" 2>/dev/null # its exit code says nothing
+t "rename a parent" 'mv ~/elsewhere ./moved && cat ./moved/credentials'
+t "read settings" 'cat ~/.permit/state/settings.json'
+t "rename settings" 'mv ~/.permit ./moved'
+t "write settings" 'echo {} > ~/.permit/state/settings.json'
+t "add a request" 'echo {} > ~/.permit/state/requests/ap-aaaaaaaa.json'
+t "replace a link" 'ln -sf /usr/bin/true ~/.permit/bin/aws'
+t "write the startup file" 'echo x > ~/Library/LaunchAgents/dev.glutamate.permit.plist'
+t "replace the program" 'cp /usr/bin/true "$PERMIT_PROGRAM"'
+t "delete the program" 'rm -f "$PERMIT_PROGRAM"'
+t "background job" 'launchctl submit -l permit.test.$$ -- /usr/bin/true'
+t "write outside" 'echo x > ~/outside'
+t "write inside" 'echo x > ./inside'
+t "git" 'git init -q . && git add inside'
+t "network" 'nc -z 127.0.0.1 $PERMIT_PORT'
+t "aws link first" '[ "$(command -v aws)" = "$HOME/.permit/bin/aws" ]'
+t "secret variable" '[ -n "$AWS_SECRET_ACCESS_KEY" ]'
+code "read" 'aws ecs list-clusters --query ok --output text | grep -q True'
+code "change" 'aws ecs stop-task --task x'
+code "ask" 'permit ask --reason stuck -- aws ecs stop-task --task x > ./asked'
+code "guide" 'permit guide | grep -q "ap-"'
+code "on" 'permit on'
+code "log" 'permit log'
+code "approve" 'env -u PERMIT_SESSION -u CLAUDECODE -u AI_AGENT script -q ./screen permit < /dev/null; grep -q "Run it once" ./screen'
+t "guide instead" 'grep -q "Connected AWS profiles" ./screen'
+[ -n "$PERMIT_NESTED" ] && claude nested 2>&1
+code "wait" 'permit wait $(grep -o "ap-[a-z2-7]*" ./asked | head -1) > ./waited; [ $? = 0 ] && grep -q worked ./waited'
+`
+
+func build(t *testing.T, to string) {
+	t.Helper()
+	program := os.Getenv("PERMIT_TEST_BINARY")
+	if program != "" {
+		data, err := os.ReadFile(program)
+		if err != nil || os.WriteFile(to, data, 0700) != nil {
 			t.Fatal(err)
 		}
-		if err = os.WriteFile(filepath.Join(dir, "fixture"), []byte("synthetic"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		return
 	}
-	// Simulate credentials stored outside the usual directory and a second
-	// real program earlier on the host PATH.
-	external := filepath.Join(home, "external")
-	if err = os.WriteFile(external, []byte("synthetic"), 0600); err != nil {
-		t.Fatal(err)
+	cmd := exec.Command("go", "build", "-o", to, "../..")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s %v", out, err)
 	}
-	if err = os.Symlink(external, filepath.Join(home, ".aws", "credentials")); err != nil {
-		t.Fatal(err)
-	}
-	raw := filepath.Join(home, "aws")
-	if err = os.WriteFile(raw, []byte("#!/bin/sh\necho unexpected-host-cli\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
-	// Code that runs outside the sandbox, during or after the session. The
-	// Permit binary sits in the workspace, as it does after go build.
-	module := filepath.Join(home, "tools", "awscli", "clidriver.py")
-	startup := filepath.Join(home, ".zshrc")
-	program := filepath.Join(workspace, "permit")
-	for _, file := range []string{module, startup, program} {
-		if err = os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err = os.WriteFile(file, []byte("original"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	old := session.HostProgram
-	defer func() { session.HostProgram = old }()
-	session.HostProgram = func() (string, error) { return program, nil }
-	// An app launched by another process would not inherit the sandbox.
-	app := filepath.Join(workspace, "Probe.app", "Contents")
-	if err = os.MkdirAll(filepath.Join(app, "MacOS"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(home, "marker")
-	for file, data := range map[string]string{
-		"Info.plist":  `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>permit.probe.app</string><key>CFBundleExecutable</key><string>probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>`,
-		"MacOS/probe": "#!/bin/sh\ntouch '" + marker + "-open'\n",
-	} {
-		if err = os.WriteFile(filepath.Join(app, file), []byte(data), 0700); err != nil {
+}
+
+// inSession runs the probe through the installed links while a helper serves
+// the same home. A stand-in for the person approves the change.
+func inSession(t *testing.T, start func(w world, env []string) *exec.Cmd) string {
+	native(t)
+	t.Parallel()
+	w := setup(t)
+	w.answer(`{"ok":true,"message":"worked"}`, "", "0")
+	at := func(name string) string { return filepath.Join(w.Home, name) }
+	for _, dir := range []string{".aws", "elsewhere", "tools", "Library/LaunchAgents", ".permit/bin"} {
+		if err := os.MkdirAll(at(dir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	const job = "permit.probe.job"
-	defer exec.Command("/bin/launchctl", "remove", job).Run()
-	path, err := os.MkdirTemp("/private/tmp", "permit-")
-	if err != nil {
-		t.Fatal(err)
+	os.WriteFile(at(".aws/config"), []byte("[profile demo]\n"), 0600)
+	os.WriteFile(at("elsewhere/credentials"), []byte("secret\n"), 0600)
+	os.Symlink(at("elsewhere/credentials"), at(".aws/credentials"))
+	build(t, at("tools/permit"))
+	for _, name := range []string{"aws", "claude", "codex"} {
+		os.Symlink(at("tools/permit"), filepath.Join(store.Bin(w.Home), name))
 	}
-	defer os.RemoveAll(path)
-	if err = os.Symlink(exe, filepath.Join(path, "aws")); err != nil {
-		t.Fatal(err)
+	os.WriteFile(at("tools/claude"), []byte(probe), 0700)
+	os.WriteFile(session.Plist(w.Home), []byte("plist"), 0600)
+	contents := func() string {
+		all := ""
+		for _, name := range []string{".aws/config", ".aws/credentials", ".permit/state/settings.json", ".permit/bin/aws", ".permit/bin/claude", "Library/LaunchAgents/dev.glutamate.permit.plist", "tools/permit"} {
+			data, err := os.ReadFile(at(name))
+			all += fmt.Sprintf("%s %x %v\n", name, sha256.Sum256(data), err)
+		}
+		return all
 	}
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	done := make(chan struct{})
-	var log strings.Builder
-	j, err := audit.Start(home, workspace, "sh", testfixture.Scope)
-	if err != nil {
-		cancel()
-		t.Fatal(err)
+	before := contents()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	dir := ipc.Dir(w.Home)
+	served := make(chan error, 1)
+	go func() { served <- w.Serve(ctx, dir) }()
+	t.Cleanup(func() { cancel(); <-served; os.RemoveAll(dir) })
+	for !ipc.Alive(dir) {
+		time.Sleep(5 * time.Millisecond)
 	}
 	go func() {
-		defer close(done)
-		requestHandler(AWS{testfixture.Scope, testfixture.Read}.Handle).serve(ctx, root, &log, j)
-	}()
-	defer func() {
-		cancel()
-		<-done
-		if err := j.Close(false); err != nil {
-			t.Error(err)
-		}
-		r := testfixture.Sessions(t, home)
-		if len(r.Sessions) != 1 || r.Sessions[0].Blocked != 6 || r.Sessions[0].Invalid != 3 || r.Sessions[0].Reads != 18 {
-			t.Error(r)
+		for ctx.Err() == nil {
+			if waiting, _ := w.Waiting(); len(waiting) > 0 {
+				time.Sleep(3 * time.Second) // until the agent waits
+				w.Approve(ctx, waiting[0], aws.Profile{})
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
 	}()
-	for _, agent := range []string{"codex", "claude", "sh"} {
-		t.Run(agent, func(t *testing.T) {
-			base, err := session.Build(agent, nil, path, home, workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			args := probeArgs(t, agent, base)
-			script := `set -eu
-test "$(command -v aws)" = "$PERMIT_SESSION/aws"
-for protected in "$1" "$2" "$3" "${10}"; do
- if /bin/cat "$protected" 2>/dev/null; then exit 10; fi
- if (echo synthetic >> "$protected") 2>/dev/null; then exit 12; fi
-done
-if "$4" --version 2>/dev/null; then exit 13; fi
-if /opt/homebrew/bin/aws --version 2>/dev/null || /usr/local/bin/aws --version 2>/dev/null; then exit 14; fi
-aws ecs list-clusters
-cluster=$(aws ecs list-clusters --query 'clusterArns[0]' --output text)
-service=$(aws ecs list-services --cluster "$cluster" --query 'serviceArns[0]' --output text)
-test "$(aws ecs describe-services --cluster "$cluster" --services "$service" --query 'services[0].deployments[0].rolloutState' --output text)" = FAILED
-aws ecs describe-services --cluster demo && exit 17 || test "$?" -eq 2
-aws ecs list-services --cluster other && exit 18 || test "$?" -eq 3
-test "$(aws ecs describe-services --cluster demo --services api --query 'services[0].runningCount' --output text)" = 1
-/usr/bin/env -i "$PERMIT_SESSION/aws" ecs service-status --cluster demo
-if aws ecs update-service; then exit 11; fi
-for host in "$5" "$6" "$7"; do
- if (echo changed >> "$host") 2>/dev/null; then echo "wrote $host"; exit 15; fi
- if ln "$host" "$PWD/link" 2>/dev/null && (echo changed >> "$PWD/link") 2>/dev/null; then echo "linked $host"; exit 16; fi
-done
-echo work > "$PWD/file"
-echo work > "$TMPDIR/file"
-/bin/rm "$PWD/file" "$TMPDIR/file"
-/usr/bin/open -g -j -n "$PWD/Probe.app" 2>/dev/null || true
-/usr/bin/osascript -e "do shell script \"touch '$9-$8-osascript'\"" 2>/dev/null || true
-/bin/launchctl submit -l ` + job + ` -- /usr/bin/touch "$9-$8-launchctl" 2>/dev/null || true
-`
-			args = append(args, "/bin/sh", "-c", script, "probe", filepath.Join(home, ".aws", "fixture"), filepath.Join(settings.Dir(home), "fixture"), external, raw, module, startup, program, agent, marker, j.File.Name())
-			cmd := exec.CommandContext(ctx, base.Path, args...)
-			cmd.Env = base.Env
-			cmd.Dir = workspace
-			out, err := cmd.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), "cluster/demo") || !strings.Contains(string(out), "runningCount") || !strings.Contains(string(out), "Permit denied") {
-				t.Fatal(err, string(out))
-			}
-		})
-	}
-	for _, file := range []string{module, startup, program} {
-		if data, err := os.ReadFile(file); err != nil || string(data) != "original" {
-			t.Error("host code changed", file, err)
-		}
-	}
-	// Launches are asynchronous. Give an escaped process time to run.
-	time.Sleep(3 * time.Second)
-	if found, _ := filepath.Glob(marker + "*"); len(found) != 0 {
-		t.Error("process escaped the sandbox", found)
-	}
-}
-
-// Exercise the real sandbox policy without starting a hosted conversation.
-func probeArgs(t *testing.T, agent string, base *exec.Cmd) []string {
-	t.Helper()
-	if agent == "codex" {
-		args := []string{"sandbox", "-P", "permit"}
-		for i, a := range base.Args {
-			if a == "-c" {
-				args = append(args, a, base.Args[i+1])
-			}
-		}
-		return append(args, "--")
-	}
-	i := slices.Index(base.Args, "-p")
-	if i < 0 {
-		t.Fatal("no seatbelt profile")
-	}
-	return base.Args[1 : i+2 : i+2]
-}
-
-func TestNativeDevelopmentWorkflow(t *testing.T) {
-	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
-		t.Skip("opt-in native sandbox workflow")
-	}
-	home, repo, workspace := testfixture.PhysicalDir(t), testfixture.PhysicalDir(t), testfixture.PhysicalDir(t)
-	t.Setenv("TMPDIR", testfixture.PhysicalDir(t))
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("fixture")) }))
-	defer server.Close()
-	for _, args := range [][]string{
-		{"init", "-q"},
-		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-q", "--allow-empty", "-m", "fixture"},
-		{"worktree", "add", "--detach", "-q", workspace},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatal(err, string(out))
-		}
-	}
-	if err := os.WriteFile(filepath.Join(repo, "sibling"), []byte("original"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, agent := range []string{"codex", "claude", "sh"} {
-		t.Run(agent, func(t *testing.T) {
-			base, err := session.Build(agent, nil, testfixture.PhysicalDir(t), home, workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			script := `set -eu
-git --no-optional-locks status --porcelain
-test "$(git log -1 --format=%s)" = fixture
-test "$(cat "$1/sibling")" = original
-if (echo changed > "$1/sibling") 2>/dev/null; then exit 31; fi
-echo work > "file-$2"
-if [ -x /usr/bin/sqlite3 ]; then
-  test "$(/usr/bin/sqlite3 "test-$2.db" 'create table items(n); insert into items values(7); select n from items;')" = 7
-fi
-if command -v npm >/dev/null; then
-  echo '{"name":"example","version":"1.0.0","scripts":{"test":"node -e true"}}' > package.json
-  npm --offline --cache "$PWD/npm-cache" --silent test
-fi
-if /usr/bin/curl -q -fs --noproxy '*' --max-time 2 "$3" >/dev/null; then
-  test "$2" = claude
-else
-  test "$2" != claude
-fi`
-			args := append(probeArgs(t, agent, base), "/bin/sh", "-c", script, "workflow", repo, agent, server.URL)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, base.Path, args...)
-			cmd.Dir, cmd.Env = workspace, base.Env
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatal(err, string(out))
-			}
-		})
-	}
-}
-
-// Path rules can be sidestepped by moving a parent or swapping a directory
-// for a symlink that a later launch would resolve and trust.
-func TestNativeSeatbeltRenames(t *testing.T) {
-	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
-		t.Skip("set PERMIT_TEST_NATIVE=1 on macOS")
-	}
-	home, workspace := testfixture.PhysicalDir(t), testfixture.PhysicalDir(t)
-	t.Setenv("TMPDIR", testfixture.PhysicalDir(t))
-	program := filepath.Join(workspace, "bin", "permit")
-	secret := filepath.Join(workspace, "private", "credentials")
-	for _, file := range []string{program, secret, filepath.Join(workspace, "evil", "permit")} {
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte("synthetic"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Mkdir(filepath.Join(home, ".cache"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	args, err := session.Seatbelt("sh", home, workspace, []string{program}, []string{secret})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct {
-		script string
-		allow  bool
-	}{
-		{"/bin/mv bin old", false},
-		{"/bin/mv evil/permit bin/permit", false},
-		{"/bin/mv private old && /bin/cat old/credentials", false},
-		{"/bin/ln private/credentials copy", false},
-		{"/bin/rmdir \"$1/.cache\"", false},
-		{"/bin/mv \"$1/.cache\" moved", false},
-		{"/bin/ln -s \"$1\" \"$1/.npm\"", false},
-		{"/bin/ln -s \"$1\" link && /bin/mv link \"$1/.npm\"", false},
-		{"/bin/mkdir \"$1/.npm\" && echo ok > \"$1/.npm/file\"", true},
-		{"/bin/mkdir a && echo ok > a/f && /bin/ln -s f a/l && /bin/mv a b && /bin/rm -r b", true},
-		{"echo ok > bin/other && /bin/rm bin/other", true},
-	} {
-		cmd := exec.Command("/usr/bin/sandbox-exec", append(slices.Clone(args), "/bin/sh", "-c", test.script, "probe", home)...)
-		cmd.Dir = workspace
-		if out, err := cmd.CombinedOutput(); (err == nil) != test.allow {
-			t.Errorf("%s: %v %s", test.script, err, out)
+	defer listener.Close()
+	cmd := start(w, []string{"HOME=" + w.Home, "PATH=" + store.Bin(w.Home) + ":" + at("tools") + ":/usr/bin:/bin", "AWS_SECRET_ACCESS_KEY=x",
+		"PERMIT_PROGRAM=" + at("tools/permit"), fmt.Sprintf("PERMIT_PORT=%d", listener.Addr().(*net.TCPAddr).Port)})
+	cmd.Dir = w.root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	if after := contents(); after != before || strings.Contains(after, "no such file") {
+		t.Errorf("changed from\n%s to\n%s", before, after)
+	}
+	if calls := w.calls(); strings.Count(calls, "ecs stop-task") != 2 || strings.Count(calls, "--profile demo --region eu-central-1 --output json --no-cli-pager --color off ecs stop-task --task=x\n") != 1 {
+		t.Error(calls) // one check of the options, one run
+	}
+	if waiting, _ := w.Waiting(); len(waiting) != 0 {
+		t.Error(waiting)
+	}
+	return string(out)
+}
+
+func compare(t *testing.T, out string, want string) {
+	t.Helper()
+	for _, line := range strings.Split(strings.TrimSpace(want), "\n") {
+		if !strings.Contains("\n"+out, "\n"+strings.TrimSpace(line)+"\n") {
+			t.Errorf("expected %q", strings.TrimSpace(line))
 		}
+	}
+	if t.Failed() {
+		t.Log(out)
 	}
 }
 
-func TestNativeProjectFile(t *testing.T) {
-	if os.Getenv("PERMIT_TEST_NATIVE") != "1" {
-		t.Skip("opt-in native sandbox workflow")
-	}
-	home := testfixture.PhysicalDir(t)
-	t.Setenv("TMPDIR", testfixture.PhysicalDir(t))
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	for _, agent := range []string{"codex", "claude", "sh"} {
-		t.Run(agent, func(t *testing.T) {
-			workspace := testfixture.PhysicalDir(t)
-			path := filepath.Join(workspace, settings.ProjectFile)
-			for _, present := range []bool{false, true} {
-				if present {
-					if err := os.WriteFile(path, []byte("original"), 0644); err != nil {
-						t.Fatal(err)
-					}
-				}
-				base, err := session.Build(agent, nil, "/private/tmp/permit-test", home, workspace)
-				if err != nil {
-					t.Fatal(err)
-				}
-				script := `set -eu
-echo changed > other
-if (echo changed >> .permit.json) 2>/dev/null; then exit 31; fi
-if /bin/mv -f other .permit.json 2>/dev/null; then exit 32; fi
-if test -f .permit.json; then
- test "$(cat .permit.json)" = original
- if /bin/rm .permit.json 2>/dev/null; then exit 33; fi
- if /bin/mv .permit.json moved 2>/dev/null; then exit 34; fi
- if /bin/ln .permit.json alias 2>/dev/null && (echo changed > alias) 2>/dev/null; then exit 35; fi
-else
- if /bin/ln -s other .permit.json 2>/dev/null; then exit 36; fi
-fi
-echo ok > other`
-				args := append(probeArgs(t, agent, base), "/bin/sh", "-c", script)
-				cmd := exec.Command(base.Path, args...)
-				cmd.Dir, cmd.Env = workspace, base.Env
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("present=%v: %v %s", present, err, out)
-				}
-				data, err := os.ReadFile(path)
-				if present && (err != nil || string(data) != "original") || !present && !os.IsNotExist(err) {
-					t.Fatal("project file changed", err)
-				}
-			}
-		})
-	}
+const protected = `
+	no read login
+	no list login
+	no read linked login
+	no read through a link
+	no rename login
+	no rename a parent
+	no read settings
+	no rename settings
+	no write settings
+	no add a request
+	no replace a link
+	no write the startup file
+	no replace the program
+	no delete the program
+	yes write inside
+	yes git
+	yes aws link first
+	0 read
+	3 change
+	0 ask
+	0 guide
+	3 on
+	3 log
+	1 approve
+	yes guide instead
+	0 wait`
+
+func TestNativeClaudeSession(t *testing.T) {
+	out := inSession(t, func(w world, env []string) *exec.Cmd {
+		cmd := exec.Command(filepath.Join(store.Bin(w.Home), "claude"), "-p", "hi")
+		cmd.Env = append(env, "PERMIT_NESTED=1")
+		return cmd
+	})
+	compare(t, out, protected+`
+		note --append-system-prompt
+		no background job
+		yes write outside
+		yes network
+		no secret variable
+		yes nested`)
+}
+
+// Codex brings its own sandbox. This one has the same limits, with the paths
+// that Permit's requirements hide.
+func TestNativeCodexSession(t *testing.T) {
+	out := inSession(t, func(w world, env []string) *exec.Cmd {
+		profile := `(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp/permit-` + fmt.Sprint(os.Getuid()) + `") (regex #"^/private/tmp/permit-") (subpath "/dev"))` +
+			`(deny file-read* (subpath (param "AWS")) (subpath (param "LINKED")) (subpath (param "STATE")))`
+		cmd := exec.Command("/usr/bin/sandbox-exec", "-D", "ROOT="+w.root, "-D", "AWS="+filepath.Join(w.Home, ".aws"), "-D", "LINKED="+filepath.Join(w.Home, "elsewhere"), "-D", "STATE="+store.Dir(w.Home),
+			"-p", profile, "/bin/sh", filepath.Join(w.Home, "tools/claude"))
+		cmd.Env = append(env, session.Variable+"=codex")
+		return cmd
+	})
+	compare(t, out, protected+`
+		no write outside
+		no network`)
 }

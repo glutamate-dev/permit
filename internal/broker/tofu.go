@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,261 +14,241 @@ import (
 	"strings"
 	"time"
 
-	"github.com/glutamate-dev/permit/internal/audit"
-	"github.com/glutamate-dev/permit/internal/aws"
-	"github.com/glutamate-dev/permit/internal/broker/internal/awscli"
 	"github.com/glutamate-dev/permit/internal/broker/internal/tofucli"
+	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/policy"
-	"github.com/glutamate-dev/permit/internal/session"
-	"github.com/glutamate-dev/permit/internal/settings"
+	"github.com/glutamate-dev/permit/internal/request"
+	"github.com/glutamate-dev/permit/internal/store"
 	"github.com/glutamate-dev/permit/internal/tofu"
 )
 
-// Tofu plans and applies OpenTofu changes from an ordinary shell.
-type Tofu struct {
-	Home, Cwd, Caller string
+const planUsage = `usage: permit plan [DIRECTORY] --reason "why" [--profile NAME] [--apply-with NAME] [--var-file FILE]`
 
-	// Tests replace the login and the installed program.
-	login func(context.Context, aws.Scope) (tofucli.Credentials, error)
-	find  func(context.Context) (tofucli.Tool, error)
-}
+const planTime = 20 * time.Minute
 
-type PlanRequest struct {
-	Dir, Reason string
-	Variables   []string
-}
-
-// TargetReview is what a person approves once for each directory.
-type TargetReview struct {
-	Current tofu.Target
-	Saved   *tofu.Target
-}
-
-var (
-	errTarget = policy.Denied("This OpenTofu directory is new, or its providers or state location changed. Ask the operator to run permit plan there and approve it")
-	errPerson = policy.Denied("Only a person at a terminal can apply a plan. Ask the operator to run permit apply")
-)
-
-// Plan returns a plan that waits for a person. The result has no ID when
-// nothing would change.
-func (h Tofu) Plan(ctx context.Context, r PlanRequest, approve func(TargetReview) error) (settings.TofuPlan, error) {
-	root, dir, err := locate(h.Home, h.Cwd, r.Dir)
+// plan starts OpenTofu and returns at once. The caller waits for the result.
+func (h Host) plan(ctx context.Context, set store.Settings, from ipc.Request, args []string) (json.RawMessage, error) {
+	values, words, rest, err := options(args, "--reason", "--profile", "--apply-with", "--var-file")
 	if err != nil {
-		return settings.TofuPlan{}, err
+		return nil, err
 	}
-	g := settings.LoadAccess(h.Home, filepath.Join(root, dir))
-	if g.AWS == nil {
-		return settings.TofuPlan{}, policy.Denied(g.Unavailable["aws"])
+	single := func(name string) string { return strings.Join(values[name], " ") }
+	if rest != nil || len(words) > 1 {
+		return nil, policy.UsageError(planUsage)
 	}
-	j, err := h.journal(*g.AWS)
+	r := request.Request{Kind: request.Plan, Agent: from.Agent, Status: request.Planning}
+	if r.Reason, err = reason(values, true); err != nil {
+		return nil, err
+	}
+	p, err := set.Connected(single("--profile"))
 	if err != nil {
-		return settings.TofuPlan{}, err
+		return nil, err
 	}
-	defer j.Close(false)
-	target, refused := h.target(root, dir, approve)
-	t, err := j.Begin(tofu.Decide(tofu.RulePlan, refused), nil)
-	if err != nil {
-		return settings.TofuPlan{}, err
-	}
-	p := settings.TofuPlan{Schema: policy.Schema, ID: "pl-" + strings.ToLower(rand.Text()[:16]), Created: time.Now().UTC(), Root: root, Target: target, Login: *g.AWS,
-		Caller: h.Caller, Reason: r.Reason, Variables: r.Variables, Status: settings.PlanPending, Request: t.ID, Key: make([]byte, 32)}
-	rand.Read(p.Key)
-	err = t.Call("tofu plan", func() error { return h.plan(ctx, &p) })
-	out := audit.Outcome{Status: audit.Result(err)}
-	if err == nil {
-		out.Returned = p.Changes.Names()
-	}
-	if recordErr := t.Finish(out); recordErr != nil && err == nil {
-		err = recordErr
-	}
-	if err != nil {
-		if p.Run != "" {
-			os.RemoveAll(p.Path(h.Home))
+	r.Profile, r.Region = p.Name, p.Region
+	changes := &request.Changes{Variables: values["--var-file"], ApplyWith: single("--apply-with")}
+	if changes.ApplyWith != "" {
+		other, err := set.Connected(changes.ApplyWith)
+		if err != nil {
+			return nil, err
 		}
-		return settings.TofuPlan{}, err
+		if other.Account != p.Account {
+			return nil, policy.UsageError("--apply-with needs a profile of the same account")
+		}
 	}
-	if p.Changes.Empty() {
-		p.ID = ""
-		return p, os.RemoveAll(p.Path(h.Home))
+	dir := "."
+	if len(words) == 1 {
+		dir = words[0]
 	}
-	return p, settings.SaveTofuPlan(h.Home, p)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(from.Dir, dir)
+	}
+	root, name, err := locate(h.Home, dir)
+	if err != nil {
+		return nil, err
+	}
+	if changes.Place, err = look(root, name); err != nil {
+		return nil, policy.UsageError(err.Error())
+	}
+	// An agent can edit the lock file and what tofu init recorded, so a person
+	// decides on each difference before OpenTofu runs with their login.
+	if approved, ok := set.Place(root, name); !ok || !same(approved, changes.Place) {
+		return h.submit(request.Request{Kind: request.Directory, Agent: r.Agent, Reason: r.Reason, Status: request.Waiting, Place: &changes.Place})
+	}
+	r.Changes = changes
+	if r, err = h.Add(r); err != nil {
+		return nil, err
+	}
+	if err := h.Record(event("planned", r)); err != nil {
+		return nil, err
+	}
+	h.plans.Add(1)
+	go func() {
+		defer h.plans.Add(-1)
+		// The caller has its answer already. The plan goes on without it.
+		h.finishPlan(context.WithoutCancel(ctx), r)
+	}()
+	return text(r.View(time.Now()).Text, r.ID)
 }
 
-func (h Tofu) plan(ctx context.Context, p *settings.TofuPlan) error {
-	runs := settings.RunsDir(h.Home)
-	if err := errors.Join(settings.CheckDir(h.Home, true), settings.ExpirePlans(h.Home), os.MkdirAll(runs, 0700)); err != nil {
-		return err
+func (h Host) finishPlan(ctx context.Context, r request.Request) {
+	ctx, cancel := context.WithTimeout(ctx, planTime)
+	defer cancel()
+	c := *r.Changes
+	err := h.prepare(ctx, r, &c)
+	empty := err == nil && c.Plan.Empty()
+	if (err != nil || empty) && c.Run != "" {
+		os.RemoveAll(filepath.Join(h.Runs(), c.Run))
+		c.Run = ""
 	}
-	find := h.find
-	if find == nil {
-		find = func(ctx context.Context) (tofucli.Tool, error) { return tofucli.Find(ctx, h.Home) }
+	saved, moveErr := h.Move(r.ID, request.Planning, func(r *request.Request) {
+		switch r.Changes = &c; {
+		case err != nil:
+			r.Status, r.Answer = request.Failed, err.Error()
+		case empty:
+			r.Status, r.Answer = request.Done, "OpenTofu would change nothing. The files match AWS"
+		default:
+			r.Status = request.Waiting
+		}
+	})
+	if moveErr != nil {
+		// Most likely too large. Without a review nothing can be applied.
+		h.Move(r.ID, request.Planning, func(r *request.Request) {
+			r.Status, r.Answer = request.Failed, "Permit could not save this plan: "+moveErr.Error()
+		})
+		return
 	}
-	tool, err := find(ctx)
+	if saved.Status == request.Waiting {
+		if h.Record(event("asked", saved)) == nil {
+			h.notify()
+		}
+	} else if saved.Status == request.Failed {
+		h.Record(event("failed", saved))
+	}
+}
+
+func (h Host) prepare(ctx context.Context, r request.Request, c *request.Changes) error {
+	tool, err := h.tofu(ctx)
 	if err != nil {
 		return err
 	}
-	c, err := h.credentials(ctx, p.Login)
+	login, err := h.credentials(ctx, r.Profile)
 	if err != nil {
 		return err
 	}
-	w, err := tofucli.Open(runs, tool, source(*p))
+	w, err := tofucli.Open(h.Runs(), tool, source(*c))
 	if err != nil {
 		return err
 	}
-	p.Run, p.Version, w.Tag = w.Name(), tool.Version, tag(*p)
+	c.Run, c.Version, w.Tag = w.Name(), tool.Version, "permit/"+r.ID
 	defer w.Forget()
-	if err := w.Prepare(ctx, c); err != nil {
-		return h.explain(err)
+	if err := w.Prepare(ctx, login); err != nil {
+		return explain(err)
 	}
-	if p.Files, err = w.Digest(); err != nil {
+	if c.Files, err = w.Digest(); err != nil {
 		return err
 	}
-	data, err := w.Plan(ctx, c, false, p.Variables...)
+	data, err := w.Plan(ctx, login, false, c.Variables...)
 	if err != nil {
-		return h.explain(err)
+		return explain(err)
 	}
-	if p.Changes, err = tofu.Parse(data); err != nil {
+	if c.Plan, err = tofu.Parse(data); err != nil {
 		return err
 	}
-	p.Digest = p.Changes.Digest(p.Key)
+	c.Key = make([]byte, 32)
+	rand.Read(c.Key)
+	c.Digest = c.Plan.Digest(c.Key)
 	return nil
 }
 
-// Apply runs a reviewed plan once. It plans again first, because AWS or the
-// state may have changed since the review.
-func (h Tofu) Apply(ctx context.Context, id, profile string, confirm func(settings.TofuPlan) error) (settings.TofuPlan, error) {
-	if h.Caller != session.Person {
-		return settings.TofuPlan{}, errPerson
-	}
-	p, err := settings.ReadTofuPlan(h.Home, id)
+// apply plans again first, because AWS or the state may have changed since the
+// review.
+func (h Host) apply(ctx context.Context, r *request.Request) (out outcome) {
+	c := r.Changes
+	nothing := func(err error) outcome { return failed(err, false) }
+	set, err := h.Settings()
 	if err != nil {
-		return p, err
-	}
-	switch {
-	case p.Status != settings.PlanPending:
-		return p, fmt.Errorf("this plan was already used (%s). Run permit plan again", p.Status)
-	case p.Expired():
-		return p, errors.New("this plan is older than a day. Run permit plan again")
-	}
-	if saved, err := settings.ReadTarget(h.Home, p.Root, p.Target.Dir); err != nil || !reflect.DeepEqual(saved, p.Target) {
-		return p, errors.New("the approval of this directory changed after the plan. Run permit plan again")
-	}
-	if profile != "" {
-		// Another role of the same account may apply. The account is checked.
-		p.Login.Profile, p.Login.RoleID = profile, ""
-	}
-	if err := p.Login.ValidateLocal(); err != nil {
-		return p, err
-	}
-	j, err := h.journal(p.Login)
-	if err != nil {
-		return p, err
-	}
-	defer j.Close(false)
-	t, err := j.Begin(tofu.Decide(tofu.RuleApply, confirm(p)), p.Changes.Names())
-	if err != nil {
-		return p, err
-	}
-	// Spent before the first call, so that a crash cannot lead to a second run.
-	p.Status = settings.PlanStarted
-	if err := settings.SaveTofuPlan(h.Home, p); err != nil {
-		return p, errors.Join(err, t.Finish(audit.Outcome{Status: "failed"}))
+		return nothing(err)
 	}
 	keep := false
-	err = t.Call("tofu apply", func() (err error) { keep, err = h.apply(ctx, &p); return err })
-	recordErr := t.Finish(audit.Outcome{Status: audit.Result(err)})
-	saveErr := settings.SaveTofuPlan(h.Home, p)
-	if !keep {
-		saveErr = errors.Join(saveErr, os.RemoveAll(p.Path(h.Home)))
+	defer func() {
+		if !keep {
+			h.discard(*r)
+			c.Run = ""
+		}
+	}()
+	if approved, ok := set.Place(c.Root, c.Target.Dir); !ok || !same(approved, c.Place) {
+		return nothing(errors.New("the approval of this directory changed after the plan. Run permit plan again"))
 	}
-	if err == nil && (recordErr != nil || saveErr != nil) {
-		err = errors.New("The changes were applied, but Permit could not record the outcome")
+	profile := r.Profile
+	if c.ApplyWith != "" {
+		profile = c.ApplyWith
 	}
-	return p, err
-}
-
-func (h Tofu) apply(ctx context.Context, p *settings.TofuPlan) (keep bool, err error) {
-	p.Status = settings.PlanFailed
-	c, err := h.credentials(ctx, p.Login)
+	login, err := h.credentials(ctx, profile)
 	if err != nil {
-		return false, err
+		return nothing(err)
 	}
-	w, err := tofucli.Reopen(p.Path(h.Home), source(*p))
+	w, err := tofucli.Reopen(filepath.Join(h.Runs(), c.Run), source(*c))
 	if err != nil {
-		return false, err
+		return nothing(err)
 	}
-	w.Tag = tag(*p)
+	w.Tag = "permit/" + r.ID
 	defer w.Forget()
-	if files, err := w.Digest(); err != nil || files != p.Files {
-		return false, errors.New("the private copy of this plan changed. Nothing was applied. Run permit plan again")
+	if files, err := w.Digest(); err != nil || files != c.Files {
+		return nothing(errors.New("the private copy of this plan changed. Run permit plan again"))
 	}
-	data, err := w.Plan(ctx, c, true, p.Variables...)
+	data, err := w.Plan(ctx, login, true, c.Variables...)
 	if err != nil {
-		return false, fmt.Errorf("%w\nNothing was applied", h.explain(err))
+		return nothing(explain(err))
 	}
 	again, err := tofu.Parse(data)
 	if err != nil {
-		return false, err
+		return nothing(err)
 	}
-	if again.Digest(p.Key) != p.Digest {
-		p.Status = settings.PlanChanged
-		return false, errors.New("Permit stopped: the changes are no longer the ones you reviewed. Nothing was applied. Run permit plan again")
+	if again.Digest(c.Key) != c.Digest {
+		return nothing(errors.New("AWS or the state changed since the review, so the plan is out of date. Run permit plan again"))
 	}
-	if err := w.Apply(ctx, c); err != nil {
+	if err := w.Apply(ctx, login); err != nil {
+		answer := explain(err).Error() + "\nSome changes may be done. Run permit plan to see what is left"
 		if path, unsaved := w.Unsaved(); unsaved {
-			return true, fmt.Errorf("%w\nSome changes may be done, and OpenTofu could not save its state. Keep this file and restore it with tofu state push:\n%s", h.explain(err), path)
+			keep = true
+			answer += "\nOpenTofu could not save its state. The person has to restore it with tofu state push from " + path
 		}
-		return false, fmt.Errorf("%w\nSome changes may be done. Run permit plan to see what is left", h.explain(err))
+		return outcome{request.Unclear, answer, nil}
 	}
-	p.Status = settings.PlanApplied
-	return false, nil
+	return done("Approved and applied. " + c.Plan.Summary())
 }
 
-func source(p settings.TofuPlan) tofucli.Source {
-	return tofucli.Source{Checkout: p.Root, Dir: p.Target.Dir, Lock: p.Target.Lock, Backend: p.Target.Backend, Workspace: p.Target.Workspace}
-}
-
-// tag lets CloudTrail connect each request with the plan.
-func tag(p settings.TofuPlan) string { return "permit/" + p.ID }
-
-func (h Tofu) journal(s aws.Scope) (*audit.Journal, error) {
-	return audit.OpenDirect(h.Home, h.Cwd, audit.SessionInfo{Agent: h.Caller, Account: s.Account[8:], Region: s.Region, Effective: audit.Evidence(tofu.Rules())})
-}
-
-func (h Tofu) credentials(ctx context.Context, s aws.Scope) (tofucli.Credentials, error) {
-	if h.login != nil {
-		return h.login(ctx, s)
+// discard removes the private copy of a plan.
+func (h Host) discard(r request.Request) {
+	if r.Changes != nil && r.Changes.Run != "" {
+		os.RemoveAll(filepath.Join(h.Runs(), r.Changes.Run))
 	}
-	b, err := openAWS(ctx, h.Home, s)
+}
+
+func source(c request.Changes) tofucli.Source {
+	t := c.Target
+	return tofucli.Source{Checkout: c.Root, Dir: t.Dir, Lock: t.Lock, Backend: t.Backend, Workspace: t.Workspace}
+}
+
+func (h Host) credentials(ctx context.Context, name string) (tofucli.Credentials, error) {
+	cli, p, err := h.login(ctx, name)
 	if err != nil {
 		return tofucli.Credentials{}, err
 	}
-	if _, err := b.verifyIdentity(); err != nil {
-		return tofucli.Credentials{}, err
-	}
-	cli, err := awscli.TrustedCLI()
-	if err != nil {
-		return tofucli.Credentials{}, err
-	}
-	login, err := awscli.ExportLogin(ctx, h.Home, cli, s.Profile)
-	return tofucli.Credentials{AccessKeyID: login.AccessKeyId, SecretAccessKey: login.SecretAccessKey, SessionToken: login.SessionToken, Region: s.Region}, err
+	l, err := cli.Export(ctx, name)
+	return tofucli.Credentials{AccessKeyID: l.AccessKeyId, SecretAccessKey: l.SecretAccessKey, SessionToken: l.SessionToken, Region: p.Region}, err
 }
 
-// explain keeps OpenTofu's own words for the person. They can contain a secret
-// that an agent's configuration asked for.
-func (h Tofu) explain(err error) error {
+// explain drops OpenTofu's own words. They can contain a secret that an
+// agent's configuration asked for.
+func explain(err error) error {
 	var f *tofucli.Failure
 	if !errors.As(err, &f) {
 		return err
 	}
-	text := f.Errors.Text()
+	text := f.Errors.ForAgent()
 	if text == "" {
-		text = tofu.Printable(f.Other)
-	}
-	if h.Caller != session.Person {
-		if text = f.Errors.ForAgent(); text == "" {
-			text = "no place given"
-		}
+		text = "no place given"
 	}
 	if f.Refused {
 		text += "\nThe configuration tried to reach a host other than AWS, which Permit blocks"
@@ -276,12 +257,9 @@ func (h Tofu) explain(err error) error {
 }
 
 // locate finds the checkout around an OpenTofu directory.
-func locate(home, cwd, dir string) (root, rel string, err error) {
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(cwd, dir)
-	}
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
-		return "", "", policy.UsageError("no such directory")
+func locate(home, dir string) (root, name string, err error) {
+	if dir, err = filepath.EvalSymlinks(dir); err != nil || !filepath.IsAbs(dir) {
+		return "", "", policy.UsageError("There is no such directory")
 	}
 	root = dir
 	for at := dir; ; at = filepath.Dir(at) {
@@ -293,44 +271,23 @@ func locate(home, cwd, dir string) (root, rel string, err error) {
 			break
 		}
 	}
-	if session.Contains(root, home) {
-		return "", "", policy.UsageError("choose a directory below a checkout, not your home directory")
+	if in, err := filepath.Rel(root, home); err != nil || filepath.IsLocal(in) {
+		return "", "", policy.UsageError("Choose a directory below a checkout, not the home directory")
 	}
-	rel, err = filepath.Rel(root, dir)
-	return root, rel, err
+	name, err = filepath.Rel(root, dir)
+	return root, name, err
 }
 
-// target compares the directory with its approval. An agent can edit the lock
-// file and what tofu init recorded, so each difference goes to a person.
-func (h Tofu) target(root, dir string, approve func(TargetReview) error) (tofu.Target, error) {
-	current, err := inspect(root, dir)
-	if err != nil {
-		return current, policy.UsageError(err.Error())
-	}
-	saved, err := settings.ReadTarget(h.Home, root, dir)
-	if err == nil && reflect.DeepEqual(saved, current) {
-		return current, nil
-	}
-	if err != nil && !errors.Is(err, settings.ErrNoTarget) {
-		return current, err
-	}
-	if h.Caller != session.Person || approve == nil {
-		return current, errTarget
-	}
-	review := TargetReview{Current: current}
-	if err == nil {
-		review.Saved = &saved
-	}
-	if err := approve(review); err != nil {
-		return current, err
-	}
-	return current, settings.SaveTarget(h.Home, root, current)
-}
+func same(a, b request.Place) bool { return reflect.DeepEqual(a, b) }
 
-func inspect(root, dir string) (tofu.Target, error) {
+// look reads what decides which programs run in a directory and where its
+// state goes.
+func look(root, dir string) (request.Place, error) {
+	t := tofu.Target{Dir: dir, Workspace: "default"}
+	p := func(err error) (request.Place, error) { return request.Place{Root: root, Target: t}, err }
 	from, err := os.OpenRoot(filepath.Join(root, dir))
 	if err != nil {
-		return tofu.Target{}, errors.New("cannot open this directory")
+		return p(errors.New("Permit cannot open this directory"))
 	}
 	defer from.Close()
 	read := func(name string) ([]byte, error) {
@@ -338,42 +295,41 @@ func inspect(root, dir string) (tofu.Target, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		} else if err != nil {
-			return nil, fmt.Errorf("cannot read %s", name)
+			return nil, fmt.Errorf("Permit cannot read %s", name)
 		}
 		defer f.Close()
 		if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return nil, fmt.Errorf("cannot read %s", name)
+			return nil, fmt.Errorf("Permit cannot read %s", name)
 		}
 		return io.ReadAll(io.LimitReader(f, 1<<20))
 	}
-	t := tofu.Target{Dir: dir, Workspace: "default"}
 	lock, err := read(tofucli.LockFile)
 	if err != nil {
-		return t, err
+		return p(err)
 	}
 	if t.Providers, err = tofu.Providers(lock); err != nil {
-		return t, err
+		return p(err)
 	}
 	t.Lock = tofucli.Digest(lock)
 	recorded, err := read(".terraform/terraform.tfstate")
 	if err != nil {
-		return t, err
+		return p(err)
 	}
 	if t.Backend, err = tofu.InstalledBackend(recorded, filepath.Join(root, dir)); err != nil {
-		return t, err
+		return p(err)
 	}
 	if path, ok := t.Backend.Config["path"].(string); ok && t.Backend.Type == "local" {
 		// OpenTofu overwrites this file, so it must not be just any file.
 		if rel, err := filepath.Rel(root, path); err != nil || !filepath.IsLocal(rel) || !strings.HasSuffix(path, ".tfstate") {
-			return t, errors.New("a local state must be a .tfstate file inside the checkout")
+			return p(errors.New("A local state must be a .tfstate file inside the checkout"))
 		}
 	}
 	name, err := read(".terraform/environment")
 	if err != nil {
-		return t, err
+		return p(err)
 	}
 	if len(name) > 0 {
 		t.Workspace = strings.TrimSpace(string(name))
 	}
-	return t, t.Valid()
+	return p(t.Valid())
 }

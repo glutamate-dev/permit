@@ -110,16 +110,14 @@ func main() {
 			masks, shown, used["unmask."+key] = slices.Delete(slices.Clone(masks), i, i+1), append(shown, m), true
 		}
 		text := c.Command + " " + class + " " + mark
-		if class == "read" {
-			for _, o := range options[c.Parent+"."+c.Command] {
-				text += " " + o
-			}
-			for _, m := range masks {
-				text += " !" + m
-			}
-			for _, m := range shown {
-				text += " ~" + m // compared with the reviewed list by a golden test
-			}
+		for _, o := range options[c.Parent+"."+c.Command] {
+			text += " " + o
+		}
+		for _, m := range masks {
+			text += " !" + m
+		}
+		for _, m := range shown {
+			text += " ~" + m // compared with the reviewed list by a golden test
 		}
 		lines = append(lines, line{strings.TrimPrefix(c.Parent, "aws."), text})
 	}
