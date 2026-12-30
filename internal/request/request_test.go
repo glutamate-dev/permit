@@ -1,10 +1,12 @@
 package request
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/tofu"
 )
 
@@ -100,5 +102,58 @@ func TestSame(t *testing.T) {
 		if change(&c); a.Same(c) {
 			t.Error(name)
 		}
+	}
+}
+
+func TestChangeSetIsPrivateAndOrdered(t *testing.T) {
+	newSet := func() Request {
+		r := command()
+		r.Kind = ChangeSet
+		r.Target = &aws.Profile{Name: r.Profile, Region: r.Region, Account: "123456789012"}
+		r.Steps = []Step{
+			{Args: []string{"ecs", "stop-task", "--task=one"}},
+			{Args: []string{"ecs", "stop-task", "--task=two"}, Preview: &Preview{Subject: "private", Before: "private", After: "private", Previous: "private"}},
+		}
+		return r
+	}
+	r := newSet()
+	if !r.Valid() || !r.Same(newSet()) {
+		t.Fatal(r)
+	}
+	for name, damage := range map[string]func(*Request){
+		"no steps":       func(r *Request) { r.Steps = nil },
+		"no account":     func(r *Request) { r.Target = nil },
+		"other login":    func(r *Request) { r.Target.Name = "elsewhere" },
+		"extra args":     func(r *Request) { r.Args = []string{"ecs", "list-clusters"} },
+		"read":           func(r *Request) { r.Steps[0].Args = []string{"logs", "filter-log-events", "--log-group-name=log"} },
+		"reviewed twice": func(r *Request) { r.Steps[0].Status = Done },
+		"preselected":    func(r *Request) { r.Selected = []int{2} },
+		"unbound revision": func(r *Request) {
+			r.Steps[1].Args = []string{"ecs", "update-service", "--service=web", "--task-definition=@previous"}
+		},
+		"unrelated undo": func(r *Request) {
+			r.Steps[1].Preview.Undo = []string{"rds", "delete-db-instance", "--db-instance-identifier=x"}
+		},
+		"wrong order":   func(r *Request) { r.Status = Running; r.Steps[1].Status = Done },
+		"false success": func(r *Request) { r.Status = Done },
+	} {
+		other := newSet()
+		damage(&other)
+		if other.Valid() {
+			t.Error("accepted", name)
+		}
+	}
+	other := newSet()
+	other.Steps[1].Preview.Before = "other"
+	if other.Same(r) {
+		t.Error("reused a stale review")
+	}
+	now := time.Now()
+	r.Status = Running
+	r.Steps[0].Status, r.Steps[1].Status = Done, Running
+	v := r.View(now.Add(time.Hour))
+	raw, _ := json.Marshal(v)
+	if !r.Valid() || v.Status != Unclear || !strings.Contains(v.Text, "step 2") || strings.Contains(string(raw), "private") {
+		t.Error(string(raw))
 	}
 }

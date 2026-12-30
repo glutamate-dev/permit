@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 
 	"github.com/glutamate-dev/permit/internal/aws"
@@ -80,9 +81,32 @@ func failed(err error, unclear bool) outcome {
 // Approve carries out one request. Only a person's terminal calls it, with the
 // request as it was shown there. identity is what the person saw for Connect.
 func (h Host) Approve(ctx context.Context, shown request.Request, identity aws.Profile) (request.Request, error) {
-	r, err := h.Move(shown.ID, request.Waiting, func(r *request.Request) { r.Status = request.Running })
+	r, err := h.MoveIf(shown.ID, request.Waiting, func(r *request.Request) error {
+		if r.Kind != shown.Kind {
+			return errors.New("the request changed since review. Nothing ran")
+		}
+		if r.Kind == request.ChangeSet || r.Kind == request.Command {
+			// Only the choice of step numbers can come from the terminal.
+			if !shown.ValidSelection() {
+				return errors.New("invalid selection. Review the request again")
+			}
+			selected := shown.Selected
+			shown.Selected = nil
+			if !reflect.DeepEqual(*r, shown) {
+				return errors.New("the request changed since review. Nothing ran")
+			}
+			r.Selected = slices.Clone(selected)
+			for n := range r.Steps {
+				if !r.Includes(n + 1) {
+					r.Steps[n].Status = request.Skipped
+				}
+			}
+		}
+		r.Status = request.Running
+		return nil
+	})
 	if err != nil {
-		return r, err
+		return request.Request{}, err
 	}
 	// The history has to hold the approval before anything happens.
 	out := outcome{}
@@ -93,6 +117,7 @@ func (h Host) Approve(ctx context.Context, shown request.Request, identity aws.P
 	}
 	final, err := h.Move(r.ID, request.Running, func(saved *request.Request) {
 		saved.Status, saved.Answer, saved.Result, saved.Changes = out.status, out.answer, out.result, r.Changes
+		saved.Steps = r.Steps
 	})
 	if err != nil {
 		return r, err
@@ -138,6 +163,8 @@ func (h Host) carryOut(ctx context.Context, r *request.Request, identity aws.Pro
 			"The person approved this OpenTofu directory. Run permit plan again")
 	case request.Command:
 		return h.command(ctx, *r)
+	case request.ChangeSet:
+		return h.runSet(ctx, r)
 	case request.Plan:
 		return h.apply(ctx, r)
 	}
@@ -177,15 +204,30 @@ func (h Host) command(ctx context.Context, r request.Request) outcome {
 	if err != nil {
 		return failed(err, false)
 	}
+	if r.Target != nil && *r.Target != p {
+		return failed(errors.New("the connected profile changed since the request. Check the account and ask again"), false)
+	}
 	data, err := cli.Change(ctx, p.Name, r.Region, c.Args)
+	return commandResult(c, data, err)
+}
+
+func commandResult(c aws.Command, data []byte, err error) outcome {
 	if err != nil {
 		var f *awscli.Failure
 		return failed(err, !errors.As(err, &f) || f.Unclear)
 	}
 	out := done("Approved. aws " + c.Name + " succeeded. Check the effect with a read, since AWS may still be working on it")
+	if c.Partial(data) {
+		out.status = request.Unclear
+		out.answer = "AWS reported individual failures for aws " + c.Name + ". Some items may have changed. Check with a read before asking again"
+	}
 	if out.result, err = c.Masked(data); err != nil {
 		out.result = nil
 		out.answer += ". Permit could not show the answer"
+		if c.Class.Changes() {
+			out.status = request.Unclear
+			out.answer = "AWS accepted aws " + c.Name + " but Permit could not read the answer. Check with a read. Do not repeat this change"
+		}
 	}
 	return out
 }

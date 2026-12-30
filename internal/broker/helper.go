@@ -88,6 +88,9 @@ func (h Host) Serve(ctx context.Context, dir string) error {
 
 // Handle treats every request as one from an agent, whoever sent it.
 func (h Host) Handle(ctx context.Context, r ipc.Request) (json.RawMessage, error) {
+	if len(r.Args) == 0 {
+		return nil, policy.UsageError("Run permit guide")
+	}
 	r.Agent = agentName(r.Agent)
 	set, err := h.Settings()
 	if err != nil {
@@ -108,6 +111,33 @@ func (h Host) Handle(ctx context.Context, r ipc.Request) (json.RawMessage, error
 		return text(guide.Full(set.Settings, others, waiting), "")
 	case "ask":
 		return h.ask(ctx, set, r.Agent, args)
+	case "list":
+		if len(args) != 0 {
+			return nil, policy.UsageError("usage: permit list")
+		}
+		pending, err := h.Pending()
+		if err != nil {
+			return nil, err
+		}
+		return text(guide.Pending(pending), "")
+	case "withdraw":
+		if len(args) != 1 {
+			return nil, policy.UsageError("usage: permit withdraw ID")
+		}
+		// The exchange is shared. An agent's claimed name is not an identity.
+		saved, err := h.MoveIf(args[0], request.Waiting, func(found *request.Request) error {
+			e := event("withdrawn", *found)
+			e.Agent = r.Agent
+			found.Status = request.Withdrawn
+			return h.Record(e)
+		})
+		if err != nil {
+			return nil, err
+		}
+		h.discard(saved)
+		return text(saved.View(time.Now()).Text, "")
+	case "undo":
+		return h.undo(ctx, set, r.Agent, args)
 	case "plan":
 		return h.plan(ctx, set, r, args)
 	case "status":
@@ -185,7 +215,8 @@ func region(asked string, p aws.Profile) string {
 	return p.Region
 }
 
-const askUsage = `usage: permit ask --reason "why" -- aws SERVICE OPERATION ...
+const askUsage = `usage: permit ask --reason "why" -- aws SERVICE OPERATION ... [-- aws ...]
+       permit ask --reason "why" -- edit-task FAMILY:REV --container NAME (--image IMAGE | --env NAME=VALUE)
        permit ask connect|disconnect PROFILE
        permit ask allow|deny "SERVICE OPERATION" ...`
 
@@ -241,8 +272,11 @@ func (h Host) ask(ctx context.Context, set store.Settings, agent string, args []
 	}
 	usage := policy.UsageError(askUsage)
 	switch {
-	case rest != nil && len(words) == 0 && len(rest) > 1 && rest[0] == "aws":
-		err = h.askCommand(ctx, set, &r, rest[1:])
+	case rest != nil && len(words) == 0 && len(rest) > 1:
+		if len(values["--region"]) > 0 {
+			return nil, policy.UsageError("Put --region after the AWS command or edit-task")
+		}
+		err = h.askCommands(ctx, set, &r, rest)
 	case rest != nil || len(words) < 2:
 		err = usage
 	default:
@@ -272,45 +306,18 @@ func (h Host) ask(ctx context.Context, set store.Settings, agent string, args []
 }
 
 func (h Host) submit(r request.Request) (json.RawMessage, error) {
-	r, err := h.Add(r)
+	added := false
+	r, err := h.Submit(r, func(newRequest request.Request) error {
+		added = true
+		return h.Record(event("asked", newRequest))
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err := h.Record(event("asked", r)); err != nil {
-		return nil, err
+	if added {
+		h.notify()
 	}
-	h.notify()
 	return text(r.View(time.Now()).Text, r.ID)
-}
-
-func (h Host) askCommand(ctx context.Context, set store.Settings, r *request.Request, args []string) error {
-	c, wrong := aws.Check(args)
-	if c.Name == "" {
-		return wrong
-	}
-	switch verdict, refusal := set.Decide(c.Name); verdict {
-	case aws.Run:
-		return policy.UsageError("aws " + c.Name + " needs no approval. Run it directly")
-	case aws.Never:
-		return refusal
-	}
-	if wrong != nil {
-		return wrong
-	}
-	p, err := set.Connected(c.Profile)
-	if err != nil {
-		return err
-	}
-	cli, err := h.cli()
-	if err != nil {
-		return err
-	}
-	r.Kind, r.Profile, r.Region, r.Args = request.Command, p.Name, region(c.Region, p), c.Args
-	// The person should not have to look at a command that cannot work.
-	if err := cli.Validate(ctx, r.Region, r.Args); err != nil {
-		return policy.UsageError(err.Error())
-	}
-	return nil
 }
 
 func (h Host) askProfile(ctx context.Context, set store.Settings, r *request.Request, regions []string) error {

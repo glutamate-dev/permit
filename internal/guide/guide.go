@@ -19,7 +19,7 @@ import (
 var (
 	runs    = []string{"ecs describe-services", "cloudwatch get-metric-data", "ec2 describe-instances", "iam get-role"}
 	content = []string{"logs filter-log-events", "dynamodb scan", "sqs receive-message"}
-	changes = []string{"ecs update-service", "rds reboot-db-instance", "ec2 terminate-instances", "iam attach-role-policy"}
+	changes = []string{"ecs update-service", "ecs register-task-definition", "elbv2 modify-rule", "elbv2 delete-target-group", "rds reboot-db-instance", "ec2 terminate-instances", "iam attach-role-policy"}
 	never   = []string{"secretsmanager get-secret-value", "ssm get-parameter", "sts assume-role", "sso login", "s3 cp"}
 )
 
@@ -34,9 +34,9 @@ const (
 func Start(agent string) string {
 	text := `AWS access in this session goes through Permit, which the person installed on purpose. You have no AWS login, and ~/.aws is hidden.
 - Reads run directly. Use aws as usual, for example: aws ecs list-clusters. Secrets in the answers are masked.
-- Every change needs the person's approval, and so do reads of stored content such as logs. Ask for one exact command: permit ask --reason "why" -- aws SERVICE OPERATION ...
+- Every change needs approval. Use permit ask --reason "why" -- aws SERVICE OPERATION ... and repeat -- aws ... for related steps in order. Ask separately for stored content such as logs.
 - For resources that OpenTofu manages, edit the files and run: permit plan DIR --reason "why"
-- Both return an ID. permit wait ID returns when the person has decided, with the result. Then check the effect with a read.
+- Use permit list to see pending requests, permit withdraw ID to retract one, and permit wait ID for the result. Check any unverified effect with a read. Never repeat an unclear change.
 - Secrets, logins and sign-in are never available. Say what you need instead of looking for a way around Permit.
 - If the person wants to change what you may do, use permit ask connect, allow or deny. They confirm it in their own terminal.
 Run permit guide before your first AWS command. It lists the connected profiles and what is allowed right now.`
@@ -88,6 +88,15 @@ func Full(set aws.Settings, others []string, waiting []request.Request) string {
 	line("  Reads of stored content: %s", list(content))
 	line("  Changes: %s", list(changes))
 	line("    permit ask --reason \"why\" -- aws ecs update-service --cluster demo ...")
+	line("  Group related changes for one review. Repeat -- aws ... in order with the same profile and region, up to %d steps.", request.MaxSteps)
+	line("  The person can pick steps. Leave skipped steps alone. Permit stops at the first failure or unclear result.")
+	line("  To copy an ECS task definition while keeping hidden values in place, use")
+	line("    permit ask --reason \"why\" -- edit-task FAMILY:REV --container NAME --image IMAGE")
+	line("  Or replace --image IMAGE with --env NAME=VALUE. This registers a revision. To deploy that exact revision, append")
+	line("    -- aws ecs update-service --cluster CLUSTER --service NAME --task-definition @previous")
+	line("  Use JSON for ELB forwarding actions. Permit checks supported resources before review and confirms changes with reads.")
+	line("  permit list shows pending requests. permit withdraw ID retracts a waiting request.")
+	line("  permit wait ID reports each result. Where offered, permit undo ID [STEP] --reason \"why\" asks for a new review.")
 	line("  Lasting changes with OpenTofu. Edit the files, then:")
 	line("    permit plan DIR --reason \"why\"")
 	line("  To run one kind of read without asking from now on:")
@@ -134,6 +143,22 @@ func Title(r request.Request) string {
 		return "allow " + list(r.Names)
 	case request.Deny:
 		return "switch off " + list(r.Names)
+	case request.ChangeSet:
+		prefix := ""
+		if r.UndoOf != "" {
+			prefix = "undo " + r.UndoOf + " · "
+		}
+		if len(r.Steps) == 1 {
+			return prefix + StepLine(r.Steps[0])
+		}
+		if r.Selected != nil {
+			return fmt.Sprintf("%sAWS change set · steps %s of %d", prefix, numbers(r.Selected), len(r.Steps))
+		}
+		return fmt.Sprintf("%sAWS change set · %d steps", prefix, len(r.Steps))
+	case request.Command:
+		if c, err := aws.Check(r.Args); err == nil && !c.Class.Changes() {
+			return "aws " + c.Name
+		}
 	case request.Directory:
 		return "use the OpenTofu directory " + place(*r.Place)
 	case request.Plan:
@@ -143,6 +168,68 @@ func Title(r request.Request) string {
 		return "OpenTofu plan for " + place(r.Changes.Place) + ": " + r.Changes.Plan.Summary()
 	}
 	return Line(r.Args)
+}
+
+// StepLine never contains values copied from a live task definition.
+func StepLine(s request.Step) string {
+	if s.Edit == nil {
+		return Line(s.Args)
+	}
+	e := s.Edit
+	field := "image=" + mask.String(e.Value)
+	if e.Variable != "" {
+		field = e.Variable + "=" + mask.Text
+	}
+	return Line([]string{"ecs", "register-task-definition"}) + " from " + e.Source + " · " + e.Container + " · " + Quote(field)
+}
+
+func Pending(all []request.Request) string {
+	if len(all) == 0 {
+		return "No requests pending"
+	}
+	var out strings.Builder
+	for _, r := range all {
+		fmt.Fprintf(&out, "%s · %s · %s", r.ID, r.Status, Title(r))
+		if r.Profile != "" {
+			fmt.Fprintf(&out, " · %s", r.Profile)
+			if r.Region != "" {
+				fmt.Fprintf(&out, " · %s", r.Region)
+			}
+		}
+		if r.Reason != "" {
+			fmt.Fprintf(&out, " · %s", mask.String(r.Reason))
+		}
+		out.WriteByte('\n')
+	}
+	return Escape(strings.TrimSpace(out.String()))
+}
+
+func numbers(steps []int) string {
+	var out []string
+	for _, step := range steps {
+		out = append(out, strconv.Itoa(step))
+	}
+	return strings.Join(out, ", ")
+}
+
+func Completed(done, skipped int) string {
+	return fmt.Sprintf("Approved. %d completed, %d skipped. See each step for what Permit verified", done, skipped)
+}
+
+func Stopped(step, done int, reason string) string {
+	return fmt.Sprintf("Stopped at step %d. %d completed. %s", step, done, strings.TrimSuffix(reason, ". Nothing was changed"))
+}
+
+func Undo(id string, steps []int) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	what, more := "step "+numbers(steps), ""
+	if len(steps) > 1 {
+		what = "steps " + numbers(steps)
+		more = ". Add a step number after the ID for just one"
+	}
+	return "\nTo request undo for " + what + ", use permit undo " + id + " --reason \"why\"" + more
 }
 
 var (

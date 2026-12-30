@@ -35,9 +35,16 @@ func serve(ctx context.Context, dir string, handle Handler, slots chan struct{})
 		return err
 	}
 	if !private(dir) {
+		// The exchange can disappear even between Mkdir and the check.
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return errors.New(dir + " belongs to someone else. Permit does not use it")
 	}
 	lock, err := os.OpenFile(filepath.Join(dir, "helper"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -46,6 +53,9 @@ func serve(ctx context.Context, dir string, handle Handler, slots chan struct{})
 		return ErrRunning
 	}
 	root, err := os.OpenRoot(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

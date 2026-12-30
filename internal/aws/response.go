@@ -28,6 +28,32 @@ func Truncated(response map[string]json.RawMessage) bool {
 	return json.Unmarshal(response["DistributionList"], &list) == nil && list.IsTruncated
 }
 
+// Partial checks common per-item error fields on a successful CLI exit.
+// Batch operations such as ECS RunTask can report successes and failures
+// together, even though the service returned HTTP 200.
+func (c Command) Partial(data []byte) bool {
+	if !c.Class.Changes() {
+		return false
+	}
+	var response map[string]json.RawMessage
+	if json.Unmarshal(data, &response) != nil {
+		return false
+	}
+	for _, field := range []string{"failures", "Failures", "Errors", "Failed", "Unsuccessful"} {
+		var failures []json.RawMessage
+		if raw, ok := response[field]; ok && json.Unmarshal(raw, &failures) == nil && len(failures) > 0 {
+			return true
+		}
+	}
+	for _, field := range []string{"FailedEntryCount", "FailedRecordCount", "FailedPutCount"} {
+		var count int
+		if raw, ok := response[field]; ok && json.Unmarshal(raw, &count) == nil && count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Masked returns the full response without recognized secrets.
 func (c Command) Masked(data []byte) ([]byte, error) {
 	if len(bytes.TrimSpace(data)) == 0 {

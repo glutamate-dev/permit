@@ -56,16 +56,45 @@ func fromEnvironment(args []string) []string {
 	return args
 }
 
-// withLogin does the same for the command inside permit ask. How the answer is
-// printed does not matter there.
+// withLogin handles each step separately. A flag on one command must never
+// change which login is used for another.
 func withLogin(args []string) []string {
-	i := slices.Index(args, "aws")
-	if i < 0 || i+1 == len(args) {
+	i := 1
+	for i < len(args) && args[i] != "aws" && args[i] != "--" {
+		if !strings.HasPrefix(args[i], "--") {
+			return args // a settings request
+		}
+		if !strings.Contains(args[i], "=") {
+			i++
+		}
+		i++
+	}
+	if i >= len(args) {
 		return args
 	}
-	command, _, err := ParseOutput(args[i+1:])
-	if err != nil {
-		return args
+	out := slices.Clone(args[:i])
+	for i < len(args) {
+		if args[i] == "--" {
+			out = append(out, "--")
+			i++
+		}
+		if i >= len(args) || args[i] != "aws" && args[i] != "edit-task" {
+			return args
+		}
+		name := args[i]
+		i++
+		start := i
+		for i < len(args) && args[i] != "--" {
+			i++
+		}
+		command := args[start:i]
+		if name == "aws" {
+			parsed, _, err := ParseOutput(command)
+			if err == nil {
+				command = parsed
+			}
+		}
+		out = append(append(out, name), fromEnvironment(command)...)
 	}
-	return slices.Concat(args[:i+1], fromEnvironment(command))
+	return out
 }

@@ -2,6 +2,7 @@
 package awscli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,14 +34,14 @@ func Find(home string) (CLI, error) {
 	return CLI{}, errors.New("the AWS CLI is not installed. Install it with brew install awscli")
 }
 
-// Failure is a call without an answer.
+// Failure distinguishes a service rejection from a lost answer.
 type Failure struct {
 	// Unclear means that AWS may have acted on the request.
 	Unclear bool
 	// Options means that the CLI refused the options and sent nothing.
-	Options bool
-	// Text holds no message from AWS, because those can name the person.
-	Text string
+	Options         bool
+	Code, Operation string // only from a service response
+	Text            string
 }
 
 func (f *Failure) Error() string { return f.Text }
@@ -61,6 +62,22 @@ func (c CLI) Change(ctx context.Context, profile, region string, args []string) 
 	return c.run(ctx, 2*time.Minute, []string{"AWS_MAX_ATTEMPTS=1"}, login(profile, region, args))
 }
 
+// RegisterTask sends the private definition on stdin, never on a command line.
+// Neither the operation nor the input path comes from the exchange. Errors may
+// quote an arbitrary part of the definition, so suppress their details here.
+func (c CLI) RegisterTask(ctx context.Context, profile, region string, body []byte) ([]byte, error) {
+	args := []string{"ecs", "register-task-definition", "--cli-input-json", "file:///dev/stdin"}
+	data, err := c.runInput(ctx, 2*time.Minute, []string{"AWS_MAX_ATTEMPTS=1"}, login(profile, region, args), body)
+	var f *Failure
+	if errors.As(err, &f) {
+		f.Text = "Could not register the copied task definition. Check the source revision, change and permissions"
+		if f.Code != "" {
+			f.Text += " (" + f.Code + ")"
+		}
+	}
+	return data, err
+}
+
 // Validate checks the options of a command without a login. The command goes to
 // a closed port of this Mac, so correct options fail only on the connection.
 func (c CLI) Validate(ctx context.Context, region string, args []string) error {
@@ -77,17 +94,24 @@ func login(profile, region string, args []string) []string {
 	return append([]string{"--profile", profile, "--region", region, "--output", "json", "--no-cli-pager", "--color", "off"}, args...)
 }
 
-var errorCode = regexp.MustCompile(`An error occurred \(([A-Za-z][A-Za-z0-9.]{1,63})\) when calling the [A-Za-z0-9]{1,128} operation`)
+var errorCode = regexp.MustCompile(`^(?:aws: \[ERROR\]: )?An error occurred \(([A-Za-z0-9.]{1,64})\) when calling the ([A-Za-z0-9]{1,128}) operation(?: \(reached max retries: [0-9]+\))?(?::[ \t]*([^\r\n]*))?$`)
 
 // These answers do not say whether AWS acted on the request.
 var serverError = regexp.MustCompile(`(?i)(internal|unavailable|timeout|timedout|^5[0-9][0-9]$)`)
 
 func (c CLI) run(ctx context.Context, limit time.Duration, env, args []string) ([]byte, error) {
+	return c.runInput(ctx, limit, env, args, nil)
+}
+
+func (c CLI) runInput(ctx context.Context, limit time.Duration, env, args []string, input []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.Path, args...)
 	cmd.Dir = "/"
 	cmd.Env = c.environment(env...)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	cmd.WaitDelay = time.Second
 	var out, diagnostic bounded.Output
 	cmd.Stdout, cmd.Stderr = &out, &diagnostic
@@ -104,22 +128,45 @@ func (c CLI) run(ctx context.Context, limit time.Duration, env, args []string) (
 	}
 	text := diagnostic.Buffer.String()
 	switch code := exit.ExitCode(); {
-	case code == 252, strings.Contains(text, "invalid literal for int()"):
+	case code == 252, code == 255 && strings.HasPrefix(strings.TrimSpace(text), "invalid literal for int()"):
 		return nil, &Failure{Options: true, Text: "The AWS CLI does not accept these options: " + shorten(text)}
 	case code == 253:
 		return nil, &Failure{Text: "The AWS login of this profile does not work. The person may have to sign in again"}
 	case code == 254:
-		if m := errorCode.FindStringSubmatch(text); m != nil {
-			if serverError.MatchString(m[1]) {
-				return nil, &Failure{Unclear: true, Text: "AWS answered with the error " + m[1]}
-			}
-			return nil, &Failure{Text: "AWS refused this with " + m[1] + hint(m[1])}
+		if f := serviceFailure(text); f != nil {
+			return nil, f
 		}
+		return nil, &Failure{Unclear: true, Text: "AWS returned an unrecognized error. Check the resource with a read"}
 	}
 	if strings.Contains(text, "SSO") || strings.Contains(text, "Token has expired") || strings.Contains(text, "credentials") {
-		return nil, &Failure{Text: "The AWS login of this profile expired or is missing. The person has to sign in again, for example with aws sso login"}
+		return nil, &Failure{Unclear: true, Text: "The AWS login of this profile expired or is missing. The person has to sign in again, for example with aws sso login"}
 	}
 	return nil, &Failure{Unclear: true, Text: "The AWS CLI failed without a clear answer"}
+}
+
+var privateIdentity = regexp.MustCompile(`(?i)arn:aws[^: ]*:(?:sts|iam)::[0-9]+:(?:assumed-role|user|federated-user|root)[^\s,;"']*|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(?:AKIA|ASIA|AIDA|AROA)[A-Z0-9]{12,}(:[^\s,;"']+)?`)
+
+// Service diagnostics can quote a short value or a complete JSON fragment
+// inside prose. Redact the whole assignment, including spaces within quotes.
+var privateValue = regexp.MustCompile(`(?i)[\w.-]*(?:password|passwd|passphrase|secret(?:accesskey|string|binary)?|token|api[_-]?key|credentials?|signature|authorization|cookie)["']?\s*[:=]\s*(?:(?:basic|bearer)\s+)?(?:\[masked by Permit\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+)`)
+
+func serviceFailure(text string) *Failure {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	m := errorCode.FindStringSubmatch(strings.TrimSpace(line))
+	if m == nil {
+		return nil
+	}
+	f := &Failure{Code: m[1], Operation: m[2], Unclear: serverError.MatchString(m[1])}
+	f.Text = "AWS refused this with " + f.Code
+	if f.Unclear {
+		f.Text = "AWS answered with the error " + f.Code
+	}
+	if detail := shorten(m[3]); detail != "" {
+		f.Text += ". " + detail
+	} else {
+		f.Text += hint(f.Code)
+	}
+	return f
 }
 
 func hint(code string) string {
@@ -129,15 +176,17 @@ func hint(code string) string {
 	return ". Check the names and options"
 }
 
-// shorten keeps the first message about the options, on one line and masked.
+// shorten masks before truncation, so a cut value cannot escape recognition.
 func shorten(text string) string {
 	text, _, _ = strings.Cut(strings.TrimSpace(text), "\n\nusage:")
 	text = strings.TrimPrefix(strings.TrimSpace(text), "aws: [ERROR]: ")
+	text = privateIdentity.ReplaceAllString(mask.String(text), mask.Text)
+	text = privateValue.ReplaceAllString(text, mask.Text)
 	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) || r == ' ' }), " ")
 	if runes := []rune(text); len(runes) > 600 {
 		text = string(runes[:600]) + " ..."
 	}
-	return mask.String(text)
+	return text
 }
 
 var roleName = regexp.MustCompile(`^[a-zA-Z0-9_+=,.@-]{1,64}$`)

@@ -123,7 +123,11 @@ func (s Settings) Connected(name string) (Profile, error) {
 	if name == "" {
 		return Profile{}, policy.UsageError("Several profiles are connected. Add --profile with one of: " + list)
 	}
-	return Profile{}, policy.Denied("The profile " + name + " is not connected. Connected: " + list + ". Ask for it with: permit ask connect " + name)
+	var choices []string
+	for _, p := range s.Profiles {
+		choices = append(choices, "--profile "+p.Name+" (account "+p.Account+", "+p.Region+")")
+	}
+	return Profile{}, policy.Denied("The profile " + name + " is not connected. If the account is right, use " + strings.Join(choices, " or ") + ". To connect the requested profile, run permit ask connect " + name)
 }
 
 var ErrSettings = errors.New("Permit cannot read its settings, so nothing runs. The person can look at them with permit")

@@ -4,6 +4,7 @@ package request
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -24,20 +25,23 @@ const (
 	Deny       Kind = "deny"       // never run some commands
 	Directory  Kind = "directory"  // plan in an OpenTofu directory
 	Command    Kind = "command"    // run one aws command
+	ChangeSet  Kind = "change-set" // one or more reviewed AWS changes
 	Plan       Kind = "plan"       // apply one OpenTofu plan
 )
 
 type Status string
 
 const (
-	Planning Status = "planning"
-	Waiting  Status = "waiting" // for a person
-	Running  Status = "running"
-	Done     Status = "done"
-	Failed   Status = "failed"  // and nothing changed, unless Answer says so
-	Unclear  Status = "unclear" // it may have happened
-	Declined Status = "declined"
-	Expired  Status = "expired"
+	Planning  Status = "planning"
+	Waiting   Status = "waiting" // for a person
+	Running   Status = "running"
+	Done      Status = "done"
+	Failed    Status = "failed"  // and nothing changed, unless Answer says so
+	Unclear   Status = "unclear" // it may have happened
+	Declined  Status = "declined"
+	Withdrawn Status = "withdrawn"
+	Skipped   Status = "skipped" // a step the person left out
+	Expired   Status = "expired"
 )
 
 const (
@@ -76,13 +80,17 @@ type Request struct {
 	Status           Status
 	Created, Updated time.Time
 	Agent            string
-	Reason           string   `json:",omitempty"`
-	Profile          string   `json:",omitempty"`
-	Region           string   `json:",omitempty"`
-	Names            []string `json:",omitempty"` // for Allow and Deny
-	Args             []string `json:",omitempty"` // for Command, without the login
-	Place            *Place   `json:",omitempty"`
-	Changes          *Changes `json:",omitempty"`
+	Reason           string       `json:",omitempty"`
+	Profile          string       `json:",omitempty"`
+	Region           string       `json:",omitempty"`
+	Names            []string     `json:",omitempty"` // for Allow and Deny
+	Args             []string     `json:",omitempty"` // for Command, without the login
+	Target           *aws.Profile `json:",omitempty"` // the connection at submission
+	Steps            []Step       `json:",omitempty"`
+	Selected         []int        `json:",omitempty"` // one-based, in order, nil means all
+	UndoOf           string       `json:",omitempty"`
+	Place            *Place       `json:",omitempty"`
+	Changes          *Changes     `json:",omitempty"`
 
 	// Answer and Result go to the agent.
 	Answer string          `json:",omitempty"`
@@ -94,6 +102,12 @@ var runName = regexp.MustCompile(`^[0-9]+$`)
 // Valid checks a stored request before anything is done with it.
 func (r Request) Valid() bool {
 	if !ID.MatchString(r.ID) || r.Status == "" || r.Created.IsZero() || r.Profile != "" && !commands.ValidProfile(r.Profile) || r.Region != "" && !commands.ValidRegion(r.Region) {
+		return false
+	}
+	if r.Target != nil && (!r.Target.Valid() || r.Target.Name != r.Profile) {
+		return false
+	}
+	if r.Kind != ChangeSet && (r.Steps != nil || r.Selected != nil || r.UndoOf != "") {
 		return false
 	}
 	switch r.Kind {
@@ -108,6 +122,8 @@ func (r Request) Valid() bool {
 	case Command:
 		c, err := aws.Check(r.Args)
 		return err == nil && r.Profile != "" && r.Region != "" && slices.Equal(c.Args, r.Args)
+	case ChangeSet:
+		return r.validSet()
 	case Plan:
 		c := r.Changes
 		if r.Status == Planning {
@@ -138,7 +154,7 @@ func (r Request) Now(at time.Time) Status {
 // Same reports whether an agent asks for something that already waits.
 func (r Request) Same(other Request) bool {
 	key := func(r Request) []any {
-		return []any{r.Kind, r.Profile, r.Region, r.Names, r.Args, r.Place}
+		return []any{r.Kind, r.Profile, r.Region, r.Names, r.Args, r.Place, r.Target, r.Steps, r.UndoOf}
 	}
 	return r.Kind != Plan && reflect.DeepEqual(key(r), key(other))
 }
@@ -164,10 +180,24 @@ func (r Request) View(at time.Time) View {
 		}
 	case Running:
 		v.Text = "Approved and running. " + wait
+		for i, step := range r.Steps {
+			if step.Status == Running {
+				v.Text = fmt.Sprintf("Running step %d of %d. %s", i+1, len(r.Steps), wait)
+			}
+		}
+	case Withdrawn:
+		v.Text = "Withdrawn. Nothing was run"
 	case Expired:
 		v.Text = "Nobody answered within a day. Nothing was run. Ask again if it still matters"
 	case Unclear:
 		v.Text = "It is unclear whether this happened. Check with a read before you ask again"
+		if r.Status == Running {
+			for i, step := range r.Steps {
+				if step.Status == Running {
+					v.Text = fmt.Sprintf("Permit lost the answer at step %d of %d. Earlier selected steps completed. Check with a read. Do not repeat this set", i+1, len(r.Steps))
+				}
+			}
+		}
 	}
 	if r.Answer != "" && v.Status == r.Status {
 		v.Text = r.Answer

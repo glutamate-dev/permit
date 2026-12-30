@@ -116,6 +116,15 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestConnectedSuggestsExistingProfile(t *testing.T) {
+	sre := demo
+	sre.Name = "sre"
+	p, err := (Settings{Profiles: []Profile{sre}}).Connected("gamelight")
+	if err == nil || p.Name != "" || !strings.Contains(err.Error(), "--profile sre") || !strings.Contains(err.Error(), sre.Account) || !strings.Contains(err.Error(), "permit ask connect gamelight") {
+		t.Fatal(p, err)
+	}
+}
+
 func TestCheck(t *testing.T) {
 	c, err := Check(strings.Fields("ecs list-clusters --region us-east-1"))
 	if err != nil || strings.Join(c.Args, " ") != "ecs list-clusters --max-items=1000" || c.Region != "us-east-1" {

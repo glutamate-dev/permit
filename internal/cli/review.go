@@ -39,12 +39,17 @@ func terminal() (*os.File, error) {
 // question reads one line. Keys that were typed before the question do not
 // count.
 func question(tty io.ReadWriter, text string) string {
+	return prompt(tty, bufio.NewReader(tty), text)
+}
+
+func prompt(tty io.ReadWriter, input *bufio.Reader, text string) string {
 	if f, ok := tty.(*os.File); ok {
+		input.Reset(tty)
 		unix.IoctlSetPointerInt(int(f.Fd()), unix.TIOCFLUSH, unix.TCIFLUSH)
 	}
 	fmt.Fprint(tty, text)
-	line, err := bufio.NewReader(io.LimitReader(tty, 1024)).ReadString('\n')
-	if err != nil {
+	line, err := input.ReadSlice('\n')
+	if err != nil || len(line) > 1024 {
 		return ""
 	}
 	return strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -52,7 +57,7 @@ func question(tty io.ReadWriter, text string) string {
 			return r
 		}
 		return ' '
-	}, line))
+	}, string(line)))
 }
 
 func yes(answer string) bool {
@@ -138,6 +143,9 @@ func decide(ctx context.Context, tty io.ReadWriter, h host, r request.Request) e
 		fmt.Fprintf(tty, "%s\n", command(r.Args))
 		line("Effect", "aws "+c.Name+" "+c.Class.Meaning())
 		showLogin(line, set, r.Profile, r.Region)
+		if c.Class.Changes() {
+			line("Checks", "No live comparison or automatic confirmation for this command")
+		}
 		switch c.Class {
 		case commands.Delete:
 			word = "delete"
@@ -147,6 +155,8 @@ func decide(ctx context.Context, tty io.ReadWriter, h host, r request.Request) e
 			line("Note", "If OpenTofu manages this, change it there. Its next run would undo this")
 		}
 		ask = "Run it once?"
+	case request.ChangeSet:
+		return decideSteps(ctx, tty, h, set, r)
 	case request.Plan:
 		c := r.Changes
 		fmt.Fprintf(tty, "%s\n%s\n\n", c.Plan.Text(), c.Plan.Summary())
@@ -172,9 +182,13 @@ func decide(ctx context.Context, tty io.ReadWriter, h host, r request.Request) e
 		options = " Type " + word + " to approve, n to decline, Enter for later: "
 	}
 	answer := question(tty, "\n"+ask+options)
+	return respond(ctx, tty, h, r, identity, word, answer)
+}
+
+func respond(ctx context.Context, tty io.ReadWriter, h host, r request.Request, identity aws.Profile, word, answer string) error {
 	switch first, note, _ := strings.Cut(answer, " "); {
 	case word == "" && yes(answer), word != "" && answer == word:
-		if r.Kind == request.Command || r.Kind == request.Plan {
+		if r.Kind == request.Command || r.Kind == request.Plan || r.Kind == request.ChangeSet {
 			fmt.Fprintln(tty, "Running")
 		}
 		final, err := h.Approve(ctx, r, identity)

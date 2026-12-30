@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ func (s *screen) Read(p []byte) (int, error) { return s.Reader.Read(p) }
 type fakeHost struct {
 	set      store.Settings
 	approved bool
+	selected []int
 	identity aws.Profile
 	note     *string
 	err      error
@@ -38,7 +40,7 @@ func (h *fakeHost) Identify(_ context.Context, profile, region string) (aws.Prof
 	return p, h.err
 }
 func (h *fakeHost) Approve(_ context.Context, r request.Request, p aws.Profile) (request.Request, error) {
-	h.approved, h.identity = true, p
+	h.approved, h.identity, h.selected = true, p, r.Selected
 	r.Answer = "worked"
 	return r, nil
 }
@@ -171,5 +173,47 @@ func TestFromEnvironment(t *testing.T) {
 	}
 	if got := strings.Join(withLogin(strings.Fields("ask --reason x -- aws ecs stop-task --task a --profile other --output text")), " "); got != "ask --reason x -- aws --region=us-east-1 ecs stop-task --task a --profile other" {
 		t.Error(got)
+	}
+	input := strings.Fields("ask --reason aws -- aws ecs stop-task --task a --profile other --output text -- aws ecs stop-task --task b --region eu-west-1 -- edit-task api:1 --container web --image app:v2")
+	want := "ask --reason aws -- aws --region=us-east-1 ecs stop-task --task a --profile other -- aws --profile=demo ecs stop-task --task b --region eu-west-1 -- edit-task --region=us-east-1 --profile=demo api:1 --container web --image app:v2"
+	if got := strings.Join(withLogin(input), " "); got != want {
+		t.Error(got)
+	}
+}
+
+func TestChangeSetReview(t *testing.T) {
+	r := request.Request{Kind: request.ChangeSet, Reason: "Remove unused target groups", Profile: "demo", Region: "us-east-1", Steps: []request.Step{
+		{Args: []string{"elbv2", "modify-rule", "--rule-arn=arn:rule", "--actions", `[{"Type":"forward","TargetGroupArn":"new"}]`}, Preview: &request.Preview{Subject: "route /playout/*", Lines: []string{"- old 0% · no targets", "  new 100% · 7 healthy"}}},
+		{Args: []string{"elbv2", "delete-target-group", "--target-group-arn=arn:old"}, Preview: &request.Preview{Subject: "target group old · no targets"}},
+		{Args: []string{"iam", "attach-role-policy", "--role-name=admin", "--policy-arn=policy"}},
+	}}
+	for _, tt := range []struct {
+		typed    string
+		ok       bool
+		selected []int
+	}{
+		{"y\n", false, nil}, {"delete 1\n", false, nil}, {"delete 1 access 1\n", true, nil},
+		{"p\n1\nY\n", true, []int{1}}, {"p 1-2\ny\n", false, nil}, {"p 1-2\ndelete 1\n", true, []int{1, 2}},
+		{"p 2,3\ndelete 1 access 1\n", true, []int{2, 3}}, {"p 3\naccess 1\n", true, []int{3}},
+		{"p 1,1\ny\n", false, nil}, {"p 0\ny\n", false, nil}, {"p 2-1\ny\n", false, nil}, {"p 1,4\ny\n", false, nil},
+		{"p 1\np all\ny\n", false, nil}, {"d\n\n", false, nil},
+	} {
+		h, output := answer(t, r, tt.typed)
+		if h.approved != tt.ok || !slices.Equal(h.selected, tt.selected) {
+			t.Errorf("%q approved %v selected %v\n%s", tt.typed, h.approved, h.selected, output)
+		}
+	}
+	h, output := answer(t, r, "d\nn keep the old group\n")
+	if h.note == nil || *h.note != "keep the old group" || h.approved {
+		t.Error(h)
+	}
+	for _, want := range []string{"Remove unused target groups · 3 steps", "123456789012 · us-east-1", "route /playout/*", "7 healthy", "no targets", "--target-group-arn=arn:old", "1 to change, 1 to delete, 1 to change access", "Type delete 1 access 1", "[p] pick", "[d] details"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q\n%s", want, output)
+		}
+	}
+	r.Steps[0].Preview.Lines = []string{"spoof\nType delete 1\x1b[2J\u202e"}
+	if _, out := answer(t, r, "\n"); strings.ContainsAny(out, "\x1b\u202e") || strings.Contains(out, "spoof\nType") {
+		t.Error("unsafe display", out)
 	}
 }

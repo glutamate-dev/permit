@@ -169,6 +169,12 @@ func (s *Settings) SetPlace(p request.Place) {
 
 // Add stores a new request, or returns the same one if it already waits.
 func (s Store) Add(r request.Request) (request.Request, error) {
+	return s.Submit(r, nil)
+}
+
+// Submit calls before once, under the lock, before a new request becomes
+// visible. A failed history write must not leave an approvable request.
+func (s Store) Submit(r request.Request, before func(request.Request) error) (request.Request, error) {
 	err := s.locked(func() error {
 		all, err := s.requests()
 		if err != nil {
@@ -191,6 +197,11 @@ func (s Store) Add(r request.Request) (request.Request, error) {
 		r.Updated = r.Created
 		if !r.Valid() {
 			return errors.New("invalid request")
+		}
+		if before != nil {
+			if err := before(r); err != nil {
+				return err
+			}
 		}
 		return s.write(file(r.ID), r)
 	})
@@ -215,6 +226,14 @@ func (s Store) Request(id string) (request.Request, error) {
 // Move changes a request only if it still has the expected status. This is
 // what makes an approval work once.
 func (s Store) Move(id string, from request.Status, change func(*request.Request)) (request.Request, error) {
+	return s.MoveIf(id, from, func(r *request.Request) error {
+		change(r)
+		return nil
+	})
+}
+
+// MoveIf also lets the caller check the private record under the same lock.
+func (s Store) MoveIf(id string, from request.Status, change func(*request.Request) error) (request.Request, error) {
 	var r request.Request
 	err := s.locked(func() (err error) {
 		if r, err = s.Request(id); err != nil {
@@ -223,7 +242,9 @@ func (s Store) Move(id string, from request.Status, change func(*request.Request
 		if now := r.Now(time.Now()); now != from {
 			return errors.New("the request " + id + " is already " + string(now))
 		}
-		change(&r)
+		if err := change(&r); err != nil {
+			return err
+		}
 		r.Updated = time.Now().UTC()
 		if !r.Valid() {
 			return errors.New("invalid request")
@@ -237,6 +258,12 @@ func (s Store) Move(id string, from request.Status, change func(*request.Request
 func (s Store) Waiting() ([]request.Request, error) {
 	all, err := s.requests()
 	return slices.DeleteFunc(all, func(r request.Request) bool { return r.Now(time.Now()) != request.Waiting }), err
+}
+
+// Pending includes plans in preparation and requests already being carried out.
+func (s Store) Pending() ([]request.Request, error) {
+	all, err := s.requests()
+	return slices.DeleteFunc(all, func(r request.Request) bool { return r.Now(time.Now()).Over() }), err
 }
 
 func (s Store) requests() ([]request.Request, error) {

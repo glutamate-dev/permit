@@ -32,7 +32,10 @@ const usage = `Permit lets Claude Code and Codex read AWS safely and ask you bef
 For agents
   aws ...       read AWS as usual
   permit guide  what works right now, what needs an approval and what never works
-  permit ask    ask for one aws command, or for connect, disconnect, allow, deny
+  permit ask    ask for one command, an ordered change set, or a settings change
+  permit list   show pending requests
+  permit withdraw ID   retract a waiting request
+  permit undo ID [STEP] --reason WHY   request a reviewed reversal
   permit plan   plan a change with OpenTofu and ask to apply it
   permit wait   wait for the answer`
 
@@ -72,8 +75,8 @@ func Run(name string, args []string) error {
 			return relay(home, []string{"guide"})
 		}
 		return overview(home)
-	case "guide", "plan", "ask":
-		if agent != "" || command == "guide" {
+	case "guide", "plan", "ask", "undo", "list", "withdraw":
+		if agent != "" || command == "guide" || command == "list" || command == "withdraw" {
 			return relay(home, append([]string{command}, args...))
 		}
 		return askAndReview(home, append([]string{command}, args...))
@@ -194,7 +197,7 @@ func wait(home string, args []string) error {
 			return Exit(stillWaiting)
 		case v.Status == request.Done:
 			return nil
-		case v.Status == request.Declined || v.Status == request.Expired:
+		case v.Status == request.Declined || v.Status == request.Expired || v.Status == request.Withdrawn:
 			return Exit(3)
 		}
 		return Exit(1)
