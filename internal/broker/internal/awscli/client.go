@@ -110,3 +110,27 @@ type Client struct {
 	aws.Scope
 	Call Reader
 }
+
+// Temporary is a login that expires by itself.
+type Temporary struct {
+	AccessKeyId, SecretAccessKey, SessionToken string
+	Expiration                                 time.Time
+}
+
+// ExportLogin asks the AWS CLI for the profile's current login, for a program
+// that cannot read the profile itself.
+func ExportLogin(ctx context.Context, home, cli, profile string) (Temporary, error) {
+	failed := errors.New("cannot get a login for OpenTofu. Sign in to AWS again or check the profile")
+	out, err := CliInfo(ctx, home, cli, "configure", "export-credentials", "--profile", profile, "--format", "process")
+	if err != nil {
+		return Temporary{}, failed
+	}
+	var login struct {
+		Version int
+		Temporary
+	}
+	if json.Unmarshal([]byte(out), &login) != nil || login.Version != 1 || login.AccessKeyId == "" || login.SecretAccessKey == "" {
+		return Temporary{}, failed
+	}
+	return login.Temporary, nil
+}

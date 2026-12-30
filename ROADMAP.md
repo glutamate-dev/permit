@@ -8,8 +8,8 @@ tool.
 | --- | --- | --- | --- |
 | 1 | Focus | AWS only. Existing reads and ECS changes still work | Done |
 | 2 | `permit reconcile` | A read-only CloudTrail report on who changed what and how | Done |
-| 3 | Every `aws` command | Parser, classes, masking and a wrapper for any shell | Depends on 2 |
-| 4 | OpenTofu | Confined plan and apply, bound to one approval | Depends on 2 |
+| 3 | Every `aws` command | Parser, classes, masking and a wrapper for any shell | Done, with follow-ups below |
+| 4 | OpenTofu | Confined plan and apply, bound to one approval | In progress |
 | 5 | One-off operations | `permit propose`, starting with ECS restart and scale | |
 | 6 | Rules and evidence | Checks on planned values and an export for auditors | |
 
@@ -53,11 +53,18 @@ unmasked secret and no needless refusal.
 
 ## 4 · OpenTofu
 
-- Hostile configuration must fail before any call with credentials. Cover an
-  external program, `local-exec`, reading `~/.aws`, an unknown provider and a
-  changed backend.
-- Cover a stale plan, infrastructure that changed after review and a partial
-  apply. Use local state and a loopback AWS endpoint.
+Done: `permit plan` and `permit apply` in an ordinary shell. OpenTofu runs on a
+private copy in a sandbox that reaches only AWS. Tests cover external programs,
+`local-exec`, reading other files, changed providers and backends, a hostile
+provider, stale plans and a partial apply, with a stand-in for AWS.
+
+- Offer `permit plan` inside sessions. A plan takes longer than one request of
+  the file exchange allows, so it needs a queue.
+- Review plans in the console.
+- Name targets in `.permit.json` and require committed files for protected ones.
+- Connect the plan ID in CloudTrail's user agent with `permit reconcile`.
+- Handle `profile` in provider blocks, which many configurations set.
+- Make a first live run on disposable resources, with the operator's consent.
 - Point from an `aws` command to the `.tf` file that manages the resource.
 
 ## 5 and 6

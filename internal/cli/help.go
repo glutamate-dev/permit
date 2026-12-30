@@ -10,6 +10,10 @@ const ConsoleUsage = `Permit  ·  Plan, check and audit AWS access
   permit setup --project       Review and bind .permit.json to this checkout
   permit rules --project [--diff] [--json]  Preview shared AWS rules offline
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
+  permit plan [DIR] [--reason TEXT] [--var-file FILE] [--json]
+                               Plan OpenTofu changes in a sandbox
+  permit apply PLAN [--profile NAME]
+                               Review and apply one plan. Only for a person
   permit changes help          Propose and review ECS changes
   permit doctor                Check tools, scope, identity and denial rules
   permit status [--since 24h] [--events | --request ID] [--json]
@@ -20,7 +24,6 @@ const ConsoleUsage = `Permit  ·  Plan, check and audit AWS access
                                Run one filtered read and print JSON
   permit rules [--diff] [--json]  Review effective or changed rules
   permit explain [--json] REQUEST  Preview a decision offline
-                               Print an IAM policy template for review
   permit codex|claude|sh       Launch with whatever access is switched on
   permit local codex|claude|sh [task]
   permit shell-init --local|--aws

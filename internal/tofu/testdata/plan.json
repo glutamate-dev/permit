@@ -1,0 +1,210 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.12.5",
+ "resource_changes": [
+  {
+   "address": "terraform_data.gone[0]",
+   "mode": "managed",
+   "type": "terraform_data",
+   "name": "gone",
+   "index": 0,
+   "provider_name": "terraform.io/builtin/terraform",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "id": "f06aecd1-b2a6-8832-96ae-cdfb9c73a563",
+     "input": null,
+     "output": null,
+     "triggers_replace": null
+    },
+    "after": null,
+    "after_unknown": {},
+    "before_sensitive": {},
+    "after_sensitive": false
+   },
+   "action_reason": "delete_because_count_index"
+  },
+  {
+   "address": "terraform_data.keep",
+   "mode": "managed",
+   "type": "terraform_data",
+   "name": "keep",
+   "provider_name": "terraform.io/builtin/terraform",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "before": {
+     "id": "ce1474f8-d362-13dd-dbf3-046325b7fee6",
+     "input": "one",
+     "output": "one",
+     "triggers_replace": null
+    },
+    "after": {
+     "id": "ce1474f8-d362-13dd-dbf3-046325b7fee6",
+     "input": "two",
+     "triggers_replace": null
+    },
+    "after_unknown": {
+     "output": true
+    },
+    "before_sensitive": {},
+    "after_sensitive": {}
+   }
+  },
+  {
+   "address": "terraform_data.many[\"a b\"]",
+   "mode": "managed",
+   "type": "terraform_data",
+   "name": "many",
+   "index": "a b",
+   "provider_name": "terraform.io/builtin/terraform",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {
+     "id": "c15f9b93-ec8e-7289-4409-6444634981d0",
+     "input": "a b",
+     "output": "a b",
+     "triggers_replace": null
+    },
+    "after": {
+     "id": "c15f9b93-ec8e-7289-4409-6444634981d0",
+     "input": "a b",
+     "output": "a b",
+     "triggers_replace": null
+    },
+    "after_unknown": {},
+    "before_sensitive": {},
+    "after_sensitive": {}
+   }
+  },
+  {
+   "address": "terraform_data.many[\"c\"]",
+   "mode": "managed",
+   "type": "terraform_data",
+   "name": "many",
+   "index": "c",
+   "provider_name": "terraform.io/builtin/terraform",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {
+     "id": "604efaa4-5a7e-d790-a9f4-d349c57cae78",
+     "input": "c",
+     "output": "c",
+     "triggers_replace": null
+    },
+    "after": {
+     "id": "604efaa4-5a7e-d790-a9f4-d349c57cae78",
+     "input": "c",
+     "output": "c",
+     "triggers_replace": null
+    },
+    "after_unknown": {},
+    "before_sensitive": {},
+    "after_sensitive": {}
+   }
+  },
+  {
+   "address": "terraform_data.replace",
+   "mode": "managed",
+   "type": "terraform_data",
+   "name": "replace",
+   "provider_name": "terraform.io/builtin/terraform",
+   "change": {
+    "actions": [
+     "delete",
+     "create"
+    ],
+    "before": {
+     "id": "7125d40d-95d2-2671-2e1f-d4fdacb26986",
+     "input": null,
+     "output": null,
+     "triggers_replace": "one"
+    },
+    "after": {
+     "input": null,
+     "output": null,
+     "triggers_replace": "two"
+    },
+    "after_unknown": {
+     "id": true
+    },
+    "before_sensitive": {},
+    "after_sensitive": {},
+    "replace_paths": [
+     [
+      "triggers_replace"
+     ]
+    ]
+   },
+   "action_reason": "replace_because_cannot_update"
+  },
+  {
+   "address": "terraform_data.secret",
+   "mode": "managed",
+   "type": "terraform_data",
+   "name": "secret",
+   "provider_name": "terraform.io/builtin/terraform",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "before": {
+     "id": "9d4be2a3-d018-061b-4d3e-f2cba26d922e",
+     "input": {
+      "name": "one",
+      "password": "TOPSECRET"
+     },
+     "output": {
+      "name": "one",
+      "password": "TOPSECRET"
+     },
+     "triggers_replace": null
+    },
+    "after": {
+     "id": "9d4be2a3-d018-061b-4d3e-f2cba26d922e",
+     "input": {
+      "name": "two",
+      "password": "TOPSECRET"
+     },
+     "triggers_replace": null
+    },
+    "after_unknown": {
+     "input": {},
+     "output": true
+    },
+    "before_sensitive": {
+     "input": {
+      "password": true
+     },
+     "output": {}
+    },
+    "after_sensitive": {
+     "input": {
+      "password": true
+     },
+     "output": {}
+    }
+   }
+  }
+ ],
+ "output_changes": {
+  "o": {
+   "actions": [
+    "update"
+   ],
+   "before": "one",
+   "after": "two",
+   "after_unknown": false,
+   "before_sensitive": false,
+   "after_sensitive": false
+  }
+ },
+ "errored": false
+}

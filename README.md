@@ -15,6 +15,8 @@ propose changes, and you approve one exact plan in your own terminal.
   commands, confirm changes before they run and hold agents to their rules.
 - [Approved ECS changes](#approved-ecs-changes) · Scale, restart or deploy
   services from one reviewed plan with readiness checks and rollback.
+- [OpenTofu](#plan-and-apply-with-opentofu) · Agents plan lasting changes, you
+  review and apply exactly what you saw.
 - [Activity](#review-saved-activity) · See what was requested, decided,
   executed and returned, linked by request ID.
 - [Reconcile](#reconcile-with-cloudtrail) · See who changed what in the account
@@ -22,7 +24,7 @@ propose changes, and you approve one exact plan in your own terminal.
 - [Shared rules](#share-an-aws-setup-draft) · Commit a `.permit.json` that can
   narrow access and never widen it.
 
-**What comes next** is lasting changes through OpenTofu. The
+**What comes next** is OpenTofu inside sessions and rules on planned changes. The
 [roadmap](ROADMAP.md) has the order and the [design](DESIGN.md) the reasons.
 The [architecture guide](ARCHITECTURE.md) maps commands to code.
 
@@ -741,8 +743,11 @@ For development, run `go test -race ./...` and `go vet ./...`. On macOS,
 after `go build .`, run the native tests with Codex and Claude installed.
 
 ```sh
-PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' ./internal/broker
+PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' ./internal/broker/...
 ```
+
+The OpenTofu tests need `tofu` installed. Set `PERMIT_TEST_AWS_PROVIDER` to a
+`.terraform/providers` directory to include the AWS provider.
 
 This runs deterministic
 shell probes under the launchers' sandbox policies using synthetic files and
@@ -751,6 +756,59 @@ offline npm scripts when available, and HTTP to a local test server.
 It also tries to change host code, swap protected directories
 and launch a background app or launchd job outside the sandbox. It does not
 start a hosted conversation or call AWS.
+
+## Plan and apply with OpenTofu
+
+An agent edits `.tf` files and plans. You review and apply. This works in an
+ordinary macOS shell, not inside `permit codex`, `claude` or `sh` yet.
+
+```sh
+tofu init                                              # once, with your login
+permit plan infra/staging --reason "Queue backlog"     # you or an agent
+permit apply pl-abcdefghijklmnop --profile deploy      # only you
+```
+
+Permit uses the saved AWS scope of the checkout. `--profile` picks another role
+of the same account, so planning can stay read-only.
+
+**You approve each directory once.** The first `permit plan` by a person shows
+the state location, the workspace and the providers. If any of them or the lock
+file changes later, agents are refused until you approve it again. State can be
+in S3 or in a `.tfstate` file inside the checkout.
+
+**What you apply is what you reviewed.** Permit plans from a private copy, so
+later edits do not count. `permit apply` plans again and stops if a single value
+differs. A plan works once and for one day. Destroying asks you to type
+`destroy` and the number of resources.
+
+**OpenTofu runs in a sandbox**, because its configuration can come from an agent.
+
+| It can | It cannot |
+| --- | --- |
+| Read its private copy and the approved providers | Read your files, `~/.aws` or other parts of the checkout |
+| Run the providers in the approved lock file | Run other programs, such as `local-exec` or an `external` data source |
+| Reach AWS over HTTPS | Reach other hosts, download modules or providers |
+
+**An agent sees less than you do.** It gets the resources, actions and changed
+fields, but values only if its own files set them. OpenTofu's secret marks are
+easy to remove in a configuration, so Permit does not rely on them. Errors are
+reduced to the file, line and AWS error code. You see all values, with
+recognized secrets masked.
+
+**What this does not cover**
+
+- Configuration runs with the login you give it. It can read whatever that role
+  can read, and could send it to someone else's S3 bucket. **Plan with a role
+  that cannot read secrets.**
+- Outside a session an agent could call `tofu` itself. A separate role for
+  changes prevents that.
+- A failed apply can leave some changes done. Permit says so and does not roll
+  back.
+- If a profile uses long-lived access keys, OpenTofu gets those keys.
+- `profile` in a provider block fails, because the sandbox hides `~/.aws`.
+- Copies of plans wait in Permit's private directory for up to a day. They hold
+  your configuration, not the raw plan.
+- Tested with a local stand-in for AWS, not yet with a real account.
 
 ## Approved ECS changes
 

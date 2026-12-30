@@ -16,7 +16,7 @@ dispatches the `aws` alias.
   recording another name. Use synthetic data for fixtures.
 - Run `go test -race -count=1 ./...` and `go vet ./...`. The macOS native
   suite uses `go build .` followed by
-  `PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' ./internal/broker`.
+  `PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' ./internal/broker/...`.
   Use `PERMIT_TEST_BINARY` for an alternate absolute binary path.
 - Update [README.md](README.md) for operator-visible behavior. Say plainly
   what a guarantee does not cover.

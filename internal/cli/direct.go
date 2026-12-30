@@ -90,12 +90,17 @@ func confirmChange(tty io.ReadWriter, c commands.Command, args []string) error {
 	default:
 		fmt.Fprint(tty, "Run it? [y/N] ")
 	}
-	line, err := bufio.NewReader(io.LimitReader(tty, 256)).ReadString('\n')
-	line = strings.TrimSpace(line)
-	if err == nil && (line == answer || answer == "y" && (strings.EqualFold(line, "y") || strings.EqualFold(line, "yes"))) {
+	if answered(tty, answer) {
 		return nil
 	}
 	return errNotConfirmed
+}
+
+// answered reads one line. A plain y also accepts yes.
+func answered(tty io.Reader, answer string) bool {
+	line, err := bufio.NewReader(io.LimitReader(tty, 256)).ReadString('\n')
+	line = strings.TrimSpace(line)
+	return err == nil && (line == answer || answer == "y" && (strings.EqualFold(line, "y") || strings.EqualFold(line, "yes")))
 }
 
 // shown prints a command line without recognized secrets or control codes.

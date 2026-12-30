@@ -40,7 +40,7 @@ func (r Ref) Valid() bool {
 // Scope is safe to show in a preview. Host paths, full account IDs, role
 // identities, endpoints, credentials and client arguments have no place here.
 type Scope struct {
-	Source     string `json:"source"`
+	Source string `json:"source"`
 	// Preset names the retired selection of reads. Only older approvals and
 	// history contain it.
 	Preset     string `json:"preset,omitempty"`

@@ -57,6 +57,8 @@ All paths in this table are under [internal/](internal).
 | Resource names in history | [aws/names.go](internal/aws/names.go), [aws/evidence.go](internal/aws/evidence.go) | Reviewed options and response fields for each read |
 | `aws` outside a session | [cli/direct.go](internal/cli/direct.go), [broker/direct.go](internal/broker/direct.go), [session/caller.go](internal/session/caller.go) | Recognize the caller, confirm a change, run the real CLI and share one history file per folder and day |
 | Secrets in responses | [aws/mask](internal/aws/mask) | AWS's sensitive fields plus names and formats |
+| What an OpenTofu plan changes, and who sees which value | [tofu](internal/tofu) | Parse, mask, compare and shorten plans. No files or programs |
+| Running OpenTofu | [broker/internal/tofucli](internal/broker/internal/tofucli), [broker/tofu.go](internal/broker/tofu.go) | Private copy, sandbox profile, AWS-only proxy, approval of a directory and one-time apply |
 | Proposal and recovery decisions | [changes](internal/changes) | Strategy definitions, proposal grammar, approval, transition checks and receipts |
 | ECS changes | [aws/ecs](internal/aws/ecs) | Inspect state, prepare exact writes, check readiness and restoration |
 | Protected execution | [broker](internal/broker) | Bind authority, journal requests and run the review worker |

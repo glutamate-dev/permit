@@ -130,7 +130,7 @@ supports change-management and logging controls and certifies nothing.
 | | Direct | Sandboxed |
 | --- | --- | --- |
 | How | `aws` and `tofu` wrappers in any shell | `permit codex`, `claude` or `sh` |
-| Status | `aws` works today, `tofu` is planned | Works today |
+| Status | `aws`, `permit plan` and `permit apply` work today. A `tofu` wrapper is planned | Works today for `aws` |
 | Protection | **A guardrail, not a lock** | The agent cannot read the AWS login or Permit's files |
 
 In direct mode an agent with your credentials could call the real programs.
