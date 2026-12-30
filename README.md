@@ -14,8 +14,7 @@ Permit runs on macOS with AWS CLI v2.
 ## Start
 
 ```sh
-brew tap glutamate-dev/permit https://github.com/glutamate-dev/permit.git
-brew install --HEAD glutamate-dev/permit/permit
+brew install glutamate-dev/tap/permit
 permit on
 ```
 
@@ -31,6 +30,9 @@ macOS   An agent is waiting for your approval. Run permit in a terminal.
 You     permit                    shows the command, account and reason. Press y
 Agent   gets the result, checks the service and reports back
 ```
+
+To uninstall, run `permit off` first and then `brew uninstall permit`. Homebrew
+does not remove what `permit on` added.
 
 ## Commands
 
@@ -115,4 +117,6 @@ leaves this folder for you to delete.
 
 ## Contributing
 
-[AGENTS.md](AGENTS.md) has the rules and the source map. Licensed under MIT.
+[AGENTS.md](AGENTS.md) has the rules and the source map. The
+[Homebrew tap](https://github.com/glutamate-dev/homebrew-tap) has the release
+steps. Licensed under MIT.
