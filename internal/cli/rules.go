@@ -35,10 +35,11 @@ func checkoutAccess(home, cwd string) (access.Grants, error) {
 
 const rulesUsage = `permit rules [--json] [--diff]
 permit rules [--json] --project [--diff]
-permit rules [--json] --preset ecs-diagnostics|aws-metadata|aws-reads [--cluster NAME] [--deny IDS]
+permit rules [--json] [--cluster NAME] [--deny IDS]
 
 Show the effective checkout or session permissions. On the host, --diff compares
-saved approvals with the installed definitions. A preset preview grants nothing.
+saved approvals with the installed definitions. --cluster or --deny previews
+AWS limits without a checkout and grants nothing. Use --cluster '*' for all.
 Change permissions with permit access.`
 
 func Rules(args []string, w io.Writer) error {
@@ -47,7 +48,6 @@ func Rules(args []string, w io.Writer) error {
 	asJSON := f.Bool("json", false, "")
 	project := f.Bool("project", false, "")
 	diff := f.Bool("diff", false, "")
-	preset := f.String("preset", "", "")
 	cluster := f.String("cluster", "", "")
 	deny := f.String("deny", "", "")
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
@@ -95,15 +95,12 @@ func Rules(args []string, w io.Writer) error {
 		}
 		return projectDiff(home, cwd, w, *asJSON)
 	}
-	if *preset != "" {
-		s, err := aws.Selection(*preset, *cluster, *deny)
+	if *cluster != "" || *deny != "" {
+		s, err := aws.Selection(*cluster, *deny)
 		if *diff || err != nil {
 			return policy.UsageError(rulesUsage)
 		}
 		return printRules(w, s.Rules("hypothetical"), *asJSON)
-	}
-	if *cluster != "" || *deny != "" {
-		return policy.UsageError(rulesUsage)
 	}
 	home, cwd, err := session.LocalPaths()
 	if err != nil {
@@ -185,25 +182,4 @@ func printDiff(w io.Writer, r settings.Review, asJSON bool) error {
 	}
 	_, err := io.WriteString(w, display.Diff(r.Accepted, r.Current))
 	return err
-}
-
-func policyTemplate(args []string, w io.Writer) error {
-	const usage = "permit policy --region NAME [--preset NAME] [--cluster NAME] [--deny IDS]"
-	fs := flag.NewFlagSet("policy", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	region := fs.String("region", "", "")
-	preset := fs.String("preset", aws.Diagnostics, "")
-	cluster := fs.String("cluster", "", "")
-	deny := fs.String("deny", "", "")
-	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-		_, err = fmt.Fprintln(w, usage)
-		return err
-	} else if err != nil || fs.NArg() != 0 || *region == "" {
-		return policy.UsageError(usage)
-	}
-	s, err := aws.Selection(*preset, *cluster, *deny)
-	if err != nil {
-		return err
-	}
-	return s.WritePolicy(w, *region)
 }

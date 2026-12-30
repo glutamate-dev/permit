@@ -68,7 +68,7 @@ func TestAgentShimAndScopedHelp(t *testing.T) {
 	}()
 	defer func() { cancel(); <-done }()
 	var out bytes.Buffer
-	if err := proxy.Client(dir, []string{"help"}, &out); err != nil || !strings.Contains(out.String(), "ecs service-status") || !strings.Contains(out.String(), "ec2") || !strings.Contains(out.String(), "--max-items") {
+	if err := proxy.Client(dir, []string{"help"}, &out); err != nil || !strings.Contains(out.String(), "ecs service-status") || !strings.Contains(out.String(), " ec2 ") || !strings.Contains(out.String(), "aws SERVICE help") {
 		t.Fatal(out.String(), err)
 	}
 	mu.Lock()
@@ -76,12 +76,26 @@ func TestAgentShimAndScopedHelp(t *testing.T) {
 	rules = scope.Rules("session")
 	mu.Unlock()
 	out.Reset()
-	if err := proxy.Client(dir, []string{"ecs", "help"}, &out); err != nil || strings.Contains(out.String(), "--cluster") || !strings.Contains(out.String(), "list-clusters") {
+	if err := proxy.Client(dir, []string{"ecs", "help"}, &out); err != nil || strings.Contains(out.String(), "list-services") || strings.Contains(out.String(), "service-status") || !strings.Contains(out.String(), "list-clusters") {
 		t.Fatal(err, out.String())
 	}
 	out.Reset()
-	if err := proxy.Client(dir, []string{"eks", "describe-cluster", "help"}, &out); err != nil || !strings.Contains(out.String(), "cluster.status") {
+	if err := proxy.Client(dir, []string{"eks", "describe-cluster", "help"}, &out); err != nil || !strings.Contains(out.String(), "--name VALUE") {
 		t.Fatal(err, out.String())
+	}
+	mu.Lock()
+	scope.Cluster, scope.Deny = "demo", "aws.eks.describe-cluster"
+	rules = scope.Rules("session")
+	mu.Unlock()
+	for line, want := range map[string]string{"eks describe-cluster help": "scope", "rds delete-db-instance help": "policy", "ecs describe-daemon help": "scope", "nonsense help": "usage", "ecs describe-services help": "", "ecs service-status help": ""} {
+		out.Reset()
+		if err := proxy.Client(dir, strings.Fields(line), &out); (err == nil) != (want == "") || err != nil && policy.Code(err) != want {
+			t.Error(line, err)
+		}
+	}
+	out.Reset()
+	if err := proxy.Client(dir, []string{"eks", "help"}, &out); err != nil || strings.Contains(out.String(), "eks describe-cluster\n") || !strings.Contains(out.String(), "eks list-clusters") {
+		t.Error(out.String(), err)
 	}
 	mu.Lock()
 	rules = policy.Effective(policy.Scope{Source: "session"})

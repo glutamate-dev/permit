@@ -21,7 +21,7 @@ func TestConsoleRuleReviewFollowsSelection(t *testing.T) {
 		view := strings.Join(c.lines, "\n")
 		if c.page != permissions || c.work != nil || c.journal != nil ||
 			!strings.Contains(view, want.Rules(source).Digest()) || !strings.Contains(view, "Scope · "+source) ||
-			!strings.Contains(view, "Disabled · "+s.Deny) || !strings.Contains(view, "aws.ecs.list-services v1") ||
+			!strings.Contains(view, "Disabled · "+s.Deny) || !strings.Contains(view, "aws.reads v2") ||
 			strings.Contains(view, "aws.iam.list-roles v1") || strings.Contains(view, "role pinned") != (want.RoleID != "") {
 			t.Fatalf("wrong rules for %s", back)
 		}
@@ -33,14 +33,8 @@ func TestConsoleRuleReviewFollowsSelection(t *testing.T) {
 	check(New(home, t.TempDir(), aws.Scope{}, true), s, "checkout")
 	c := New(home, t.TempDir(), s, false)
 	check(c, s, "checkout")
-	press(c, "s\x12")
+	press(c, "s")
 	draft := s
-	draft.Preset = aws.AllReads
-	if got := c.proposed(); got != draft {
-		t.Fatal(got)
-	}
-	press(c, "\x12")
-	draft.Preset = aws.Diagnostics
 	if got := c.proposed(); got != draft {
 		t.Fatal(got)
 	}
@@ -66,7 +60,7 @@ func TestConsoleShowsChangedRulesBeforeSaving(t *testing.T) {
 	c.ShowDiff(settings.Review{Accepted: old, Current: next})
 	view := strings.Join(c.lines, "\n")
 	if c.page != permissions || !strings.Contains(view, "Rules changed") ||
-		!strings.Contains(view, "- "+old.Rules[0].ID+" v2") || !strings.Contains(view, "+ "+next.Rules[0].ID+" v1") {
+		!strings.Contains(view, "- "+old.Rules[0].ID+" v3") || !strings.Contains(view, "+ "+next.Rules[0].ID+" v2") {
 		t.Fatal(view)
 	}
 	press(c, "y\x1b")

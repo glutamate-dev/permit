@@ -13,7 +13,7 @@ import (
 
 func fixedAWS(b *AWS) map[aws.Scope]AWS {
 	login := b.Scope
-	login.Cluster, login.Preset, login.Deny = "", "", ""
+	login.Cluster, login.Deny = "", ""
 	return map[aws.Scope]AWS{login: *b}
 }
 

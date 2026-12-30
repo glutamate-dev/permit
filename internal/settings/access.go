@@ -178,7 +178,7 @@ func LoadAccess(home, cwd string) access.Grants {
 
 // Keep host details such as paths and names out of agent feedback.
 func hint(err error) string {
-	for _, known := range []error{ErrNoSettings, ErrChanged, ErrProjectChanged, ErrNoProject, errProject} {
+	for _, known := range []error{ErrNoSettings, ErrChanged, ErrProjectChanged, ErrNoProject, errProject, errPreset} {
 		if errors.Is(err, known) {
 			return err.Error()
 		}
@@ -206,7 +206,7 @@ func SwitchOn(home, cwd string, ids []string, cluster string) error {
 			}
 			a.Off = slices.DeleteFunc(a.Off, func(v string) bool { return v == id })
 			if strings.HasPrefix(id, "aws.") {
-				s, err := a.widen(home, cwd, id, scope)
+				s, err := a.lift(home, cwd, id, scope)
 				if err != nil {
 					return nil, err
 				}
@@ -289,10 +289,9 @@ func (a *Access) enable(home, cwd string, c Capability, cluster string) error {
 	return nil
 }
 
-// widen changes the saved AWS scope when it excludes a rule that the
-// operator switches on. Everything else that the wider preset would expose
-// stays off. A project file remains the limit for its checkout.
-func (a *Access) widen(home, cwd, id string, s *aws.Scope) (*aws.Scope, error) {
+// lift removes an exclusion from the saved AWS scope when the operator
+// switches a read on. A project file remains the limit for its checkout.
+func (a *Access) lift(home, cwd, id string, s *aws.Scope) (*aws.Scope, error) {
 	if s == nil {
 		saved, err := LaunchScope(home, cwd)
 		if err != nil {
@@ -300,7 +299,7 @@ func (a *Access) widen(home, cwd, id string, s *aws.Scope) (*aws.Scope, error) {
 		}
 		s = &saved
 	}
-	if _, ok := s.Rules("checkout").Lookup(id); ok {
+	if !s.Excludes(id) {
 		return s, nil
 	}
 	if _, review, err := ReviewCheckout(home, cwd); err != nil {
@@ -308,14 +307,9 @@ func (a *Access) widen(home, cwd, id string, s *aws.Scope) (*aws.Scope, error) {
 	} else if review.Project {
 		return nil, errors.New("This rule is limited by .permit.json. Change the project file and run permit setup --project")
 	}
-	next, added := s.Including(id)
-	if _, ok := next.Rules("checkout").Lookup(id); !ok {
+	next := s.Including(id)
+	if next.Excludes(id) {
 		return nil, errors.New("This rule needs a wider ECS cluster scope or another rule that is switched off. Run permit setup or permit rules")
-	}
-	for _, rule := range added {
-		if rule != id && !slices.Contains(a.Off, rule) {
-			a.Off = append(a.Off, rule)
-		}
 	}
 	return &next, nil
 }
@@ -389,7 +383,7 @@ func updateAccess(home, cwd string, change func(*Access) (*aws.Scope, error)) er
 func CapabilityRules(id string) []policy.Rule {
 	switch id {
 	case "aws":
-		return aws.Scope{Preset: aws.AllReads, Cluster: "*"}.Rules("checkout").Rules
+		return aws.Scope{Cluster: "*"}.Rules("checkout").Rules
 	case "changes.ecs":
 		return changes.ECS().Rules()
 	}
@@ -397,7 +391,7 @@ func CapabilityRules(id string) []policy.Rule {
 }
 
 func knownRule(id string) bool {
-	return slices.ContainsFunc(slices.Concat(CapabilityRules("aws"), changes.Rules()), func(r policy.Rule) bool { return r.ID == id })
+	return aws.Excludable(id) || slices.ContainsFunc(changes.Rules(), func(r policy.Rule) bool { return r.ID == id })
 }
 
 // Switch is the operator's view of one capability.
@@ -458,6 +452,15 @@ func Switches(home, cwd string) ([]Switch, error) {
 				rule.On = active || !row.On && permitted && rule.On
 			}
 			row.Rules = append(row.Rules, rule)
+		}
+		if c.ID == "aws" {
+			// Single reads have no rule of their own. List the excluded ones.
+			for _, id := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(a.Off, limit.Excluded)))) {
+				listed := slices.ContainsFunc(row.Rules, func(r RuleSwitch) bool { return r.ID == id })
+				if aws.Excludable(id) && !listed {
+					row.Rules = append(row.Rules, RuleSwitch{ID: id, Locked: project && slices.Contains(limit.Excluded, id)})
+				}
+			}
 		}
 		rows = append(rows, row)
 	}

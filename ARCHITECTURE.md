@@ -19,7 +19,7 @@ how one summary becomes eight calls and one partial result.
    them. A one-off AWS scope comes from explicit operator flags.
    A [project binding](internal/settings/project.go) lets the working tree
    narrow a private AWS approval. [Within](internal/aws/permissions.go)
-   checks identity, preset, cluster, exclusions and enabled operations.
+   checks identity, cluster and exclusions.
    Neither the working tree nor the client environment can grant authority.
 2. **List and explain.** [Grants](internal/access/access.go) composes the
    effective rules for reads and proposals. The first word of a request is
@@ -52,8 +52,9 @@ All paths in this table are under [internal/](internal).
 | --- | --- | --- |
 | Rule identity, decisions, scopes, snapshots and diffs | [policy](internal/policy) | Shared Go values and deterministic checks |
 | Effective authority and previews | [access](internal/access) | Compose reads and proposals, and compile each request |
-| AWS operations | [aws](internal/aws) | Grouped `rules_*.go` definitions, arguments, presets, projections and IAM template |
-| Every `aws` command | [aws/commands](internal/aws/commands), [aws/reads.go](internal/aws/reads.go) | Generated catalog, reviewed exceptions, strict parser and the `aws-reads` rule |
+| What a session may read | [aws/permissions.go](internal/aws/permissions.go), [aws/request.go](internal/aws/request.go) | Rules, exclusions, the ECS cluster limit and the compiled request |
+| Every `aws` command | [aws/commands](internal/aws/commands) | Generated catalog, reviewed exceptions and strict parser |
+| Resource names in history | [aws/names.go](internal/aws/names.go), [aws/evidence.go](internal/aws/evidence.go) | Reviewed options and response fields for each read |
 | `aws` outside a session | [cli/direct.go](internal/cli/direct.go), [broker/direct.go](internal/broker/direct.go), [session/caller.go](internal/session/caller.go) | Recognize the caller, confirm a change, run the real CLI and share one history file per folder and day |
 | Secrets in responses | [aws/mask](internal/aws/mask) | AWS's sensitive fields plus names and formats |
 | Proposal and recovery decisions | [changes](internal/changes) | Strategy definitions, proposal grammar, approval, transition checks and receipts |
@@ -78,15 +79,18 @@ of these packages. Update the shared
 
 ## Review a permission change
 
-Start with the operation's definition. It declares its ID
-through its service and operation key, a revision, IAM action, accepted
-options, projected paths and the subset of identifier paths that can
-enter history. [permissions.go](internal/aws/permissions.go) applies the
-preset, exclusions and cluster restrictions. [request.go](internal/aws/request.go)
-normalizes allowed forms into canonical arguments. [projection.go](internal/aws/projection.go)
-filters the response before the client can query it.
+One rule, `aws.reads`, allows every command that the catalog calls a read.
+[request.go](internal/aws/request.go) checks the command, the operator's
+limits, each option and the ECS cluster, in this order.
+[response.go](internal/aws/response.go) masks the answer before the client can
+query it. A new ECS read must be placed on one side of the cluster limit, and
+a test fails until it is.
 
-The `aws-reads` preset uses the catalog instead. Update it for a new AWS CLI
+Only values listed in [names.go](internal/aws/names.go) enter history. Before
+adding a read there, check that its options and fields hold plain names, never
+free text, addresses, endpoints or tags.
+
+Update the catalog for a new AWS CLI
 with the [generator](internal/aws/commands/generate/main.go), which needs the
 CLI's Python package directory and AWS's service reference as JSON files.
 Review the diff of `commands.txt`, above all commands that became a `read`.
@@ -97,15 +101,14 @@ before changing a mask.
 
 Keep IDs stable and increment the affected rule or strategy revision when
 semantics change, including code-only changes. Test an allowed example,
-a blocked example, the projected output and evidence. Snapshot diffs also
+a blocked example, the masked output and evidence. Snapshot diffs also
 catch a changed definition whose revision was accidentally left unchanged.
 The policy digest covers effective definitions, public scope limits and
 exclusions. It omits presentation source, account suffix and role hint so
 host and client can compare the same digest. The saved approval separately
 binds the private configuration. Neither digest authenticates a file.
 
-A new operation needs an explicit preset. Every enabled dependency of a
-compound read must pass the same limits. Proposals are limited to one ECS
+Every step of a compound read must pass the same limits. Proposals are limited to one ECS
 cluster. A strategy cannot widen the scope.
 
 ## Review a rollout or rollback

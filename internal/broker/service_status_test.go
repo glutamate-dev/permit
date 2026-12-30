@@ -49,9 +49,6 @@ func TestServiceBatches(t *testing.T) {
 	if err != nil || calls != 3 || checks != 4 || strings.Contains(string(result), "hidden") || !strings.Contains(string(result), `"unknown":["api01"]`) || !strings.Contains(string(result), `"_permitTruncated":true`) || strings.Count(string(result), "runningCount") != 22 {
 		t.Fatal(string(result), err, calls, checks)
 	}
-	if strings.Contains(string(result), "_permitOmitted") {
-		t.Fatal("unexpected omission", string(result))
-	}
 	if err := j.Close(false); err != nil {
 		t.Fatal(err)
 	}
@@ -103,25 +100,20 @@ func TestServiceBatches(t *testing.T) {
 	}
 }
 
-func TestServiceOmissions(t *testing.T) {
-	const arn = "arn:aws:ecs:eu-central-1:000000000000:service/demo/api"
-	arns := []string{arn}
-	b := AWS{testfixture.Scope, func(args ...string) ([]byte, error) {
-		switch args[1] {
-		case "list-services":
-			return json.Marshal(map[string]any{"serviceArns": arns})
-		case "describe-services":
-			return []byte(`{"services":[{"serviceName":"api","status":"hidden text","runningCount":0,"desiredCount":1,"pendingCount":0}]}`), nil
+func TestServiceStatusStopsOnUnexpectedNames(t *testing.T) {
+	arn := arnPrefix + "service/demo/api"
+	for _, arns := range [][]string{{arn, "hidden text"}, {arn, arn}, {arnPrefix + "service/other/api"}, {"arn:aws:ecs:eu-central-1:111111111111:service/demo/api"}, nil} {
+		b := AWS{testfixture.Scope, func(args ...string) ([]byte, error) {
+			switch args[1] {
+			case "list-services":
+				return json.Marshal(map[string]any{"serviceArns": arns})
+			case "describe-services":
+				t.Error("continued", arns)
+			}
+			return testfixture.Read(args...)
+		}}
+		if out, err := b.Tracked(strings.Fields("ecs service-status --cluster demo"), testfixture.Journal(t, t.TempDir())); err == nil || strings.Contains(err.Error(), "hidden") {
+			t.Error(string(out), err)
 		}
-		return testfixture.Read(args...)
-	}}
-	args := strings.Fields("ecs service-status --cluster demo")
-	out, err := b.Tracked(args, testfixture.Journal(t, t.TempDir()))
-	if err != nil || strings.Contains(string(out), "hidden") || !strings.Contains(string(out), `"_permitOmitted":["services.status"]`) {
-		t.Fatal(string(out), err)
-	}
-	arns = append(arns, "hidden text")
-	if out, err = b.Tracked(args, testfixture.Journal(t, t.TempDir())); err == nil {
-		t.Fatal("incomplete service list accepted", string(out))
 	}
 }

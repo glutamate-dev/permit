@@ -23,7 +23,7 @@ func TestReuseConfirmation(t *testing.T) {
 	c.StartAfter = "codex"
 	press(c, "j\r")
 	screen := render(t, c, 52, 16)
-	for _, want := range []string{"listing only", pin.ID, "save & run codex", "account-wide"} {
+	for _, want := range []string{"listing only", pin.ID, "save & run codex", "Every read"} {
 		if !strings.Contains(screen, want) {
 			t.Fatal(screen)
 		}

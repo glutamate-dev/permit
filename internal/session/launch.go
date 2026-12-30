@@ -12,9 +12,9 @@ import (
 )
 
 const Usage = `permit local codex|claude|sh [agent options] [task]
-permit local --save --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID] [--preset NAME] [--deny IDS]
+permit local --save --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID] [--deny IDS]
 permit local --show
-permit local --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID] [--preset NAME] [--deny IDS] codex|claude|sh [task]
+permit local --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID] [--deny IDS] codex|claude|sh [task]
 permit aws help
 permit shell-init --local|--aws
 Codex    --model/-m, --no-alt-screen, resume [--last|ID], exec [--json]
@@ -24,9 +24,8 @@ Both     --version, --help, -- before a literal prompt
 Native macOS sessions use a local broker. Start in the intended checkout.
 The permissions saved with permit access apply and can change while a session runs.
 Naming an AWS scope here starts a fixed session with only those reads.
-The default preset is ecs-diagnostics. Choose aws-metadata for broader reads
-or aws-reads for every read with recognized secrets masked.
-Use --deny with comma-separated AWS rule IDs to disable individual operations.
+Agents may run every AWS command that only reads, with recognized secrets masked.
+Use --deny with comma-separated AWS rule IDs to disable individual reads.
 ECS defaults to all clusters in the selected region. Use --cluster NAME to pin
 one or --cluster - for listing only. Review permissions with permit rules.`
 

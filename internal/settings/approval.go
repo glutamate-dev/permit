@@ -65,13 +65,18 @@ func encodeApproval(s aws.Scope, project bool) ([]byte, error) {
 // authorize a request. Invalid or unversioned files never reach this path.
 func decodeApproval(raw []byte) (aws.Scope, Review, error) {
 	var a approval
-	var s aws.Scope
+	// Approvals from before the presets were removed still name one. Their
+	// rules differ from the installed ones, so they need a new review.
+	var saved struct {
+		aws.Scope
+		Preset string
+	}
 	if bounded.DecodeJSON(raw, &a) != nil || a.Schema != policy.Schema ||
 		!a.Accepted.Valid() || a.Accepted.Scope.Source != "checkout" || a.Digest == "" || a.Digest != a.digest() ||
-		len(a.Configuration) > 65536 || bounded.DecodeJSON(a.Configuration, &s) != nil || s.ValidateLocal() != nil {
+		len(a.Configuration) > 65536 || bounded.DecodeJSON(a.Configuration, &saved) != nil || saved.ValidateLocal() != nil {
 		return aws.Scope{}, Review{}, policy.ErrApproval
 	}
-	return s, Review{Accepted: a.Accepted, Current: s.Rules("checkout"), Project: a.Project}, nil
+	return saved.Scope, Review{Accepted: a.Accepted, Current: saved.Rules("checkout"), Project: a.Project}, nil
 }
 
 const maxApproval = 256 << 10

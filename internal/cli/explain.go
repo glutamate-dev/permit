@@ -22,7 +22,7 @@ import (
 )
 
 const explainUsage = `permit explain [--json] aws SERVICE OPERATION [OPTIONS]
-permit explain [--json] --account ID --region NAME [--cluster NAME] [--preset NAME] [--deny IDS] aws SERVICE OPERATION [OPTIONS]
+permit explain [--json] --account ID --region NAME [--cluster NAME] [--deny IDS] aws SERVICE OPERATION [OPTIONS]
 permit explain [--json] changes propose < changes.txt
 
 On the host the saved permissions of the checkout apply, unless you select
@@ -41,7 +41,6 @@ func ExplainInput(args []string, in io.Reader, w io.Writer) error {
 	f.StringVar(&s.Account, "account", "", "")
 	f.StringVar(&s.Region, "region", "", "")
 	f.StringVar(&s.Cluster, "cluster", "", "")
-	f.StringVar(&s.Preset, "preset", "", "")
 	f.StringVar(&s.Deny, "deny", "", "")
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err = fmt.Fprintln(w, explainUsage)
@@ -152,7 +151,7 @@ func printPreview(w io.Writer, e access.Explanation, asJSON bool) error {
 			fmt.Fprintln(&out, "Limits ·", strings.Join(e.Limits, ", "))
 		}
 		if len(e.Fields) > 0 {
-			fmt.Fprintln(&out, "Selected fields ·", strings.Join(e.Fields, " "))
+			fmt.Fprintln(&out, "Returns ·", strings.Join(e.Fields, " "))
 		}
 		if len(e.Names) > 0 {
 			fmt.Fprintln(&out, "Recorded names ·", strings.Join(e.Names, ", "))

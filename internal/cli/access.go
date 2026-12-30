@@ -157,7 +157,7 @@ func printAccess(home, cwd string, w io.Writer, asJSON bool) error {
 				off = append(off, r.ID)
 			}
 		}
-		// A narrow AWS preset leaves out many rules. Count those.
+		// A long list of single reads would hide everything else.
 		if len(off) > 6 {
 			fmt.Fprintf(&out, "     %d of %d rules on · list them with permit access --json\n", len(s.Rules)-len(off), len(s.Rules))
 		} else if len(off) > 0 {

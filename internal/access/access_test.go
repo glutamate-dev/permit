@@ -12,7 +12,7 @@ import (
 )
 
 func testScope() aws.Scope {
-	return aws.Scope{Account: "012345678912", RoleID: "AROA12345678901234567", Cluster: "demo", Region: "us-east-1", Profile: "private", Preset: aws.Metadata}
+	return aws.Scope{Account: "012345678912", RoleID: "AROA12345678901234567", Cluster: "demo", Region: "us-east-1", Profile: "private"}
 }
 
 func TestExplainAndDispatchShareDecisions(t *testing.T) {
@@ -108,11 +108,40 @@ func TestSwitchesRemoveOnlyTheirRules(t *testing.T) {
 	}{
 		{strings.Fields("aws ecs list-tasks --cluster demo"), policy.Deny},
 		{strings.Fields("aws ecs list-services --cluster demo"), policy.Allow},
+		{strings.Fields("aws iam list-roles"), policy.Allow},
 		{[]string{"changes", "propose", "ecs api restart"}, policy.Deny},
 		{strings.Fields("changes scope"), policy.Allow},
 	} {
 		if r := g.Compile(tc.args, "session"); r.Decision.Effect != tc.want {
 			t.Fatal(tc.args, r.Decision)
+		}
+	}
+}
+
+func TestExplanationNamesWhatHistoryKeeps(t *testing.T) {
+	s := testScope()
+	for line, want := range map[string]string{
+		"aws ecs describe-services --cluster demo --services a": "cluster services services.serviceName",
+		"aws rds describe-db-snapshots":                         "",
+		"aws rds delete-db-instance":                            "",
+	} {
+		if e := Explain((Grants{AWS: &s}).Compile(strings.Fields(line), "session")); strings.Join(e.Names, " ") != want {
+			t.Error(line, e.Names)
+		}
+	}
+}
+
+// Switching off a read that proposals need must not leave them behind.
+func TestSwitchedOffReadsStopProposals(t *testing.T) {
+	s := testScope()
+	for _, id := range []string{aws.ReadsID, "aws.ecs.describe-services"} {
+		g := Grants{AWS: &s, ChangeECS: "demo", Off: []string{id}}
+		if r := g.Compile([]string{"changes", "propose", "ecs api restart"}, "session"); r.Decision.Effect != policy.Deny || len(g.Rules("session").Rules) != 0 {
+			t.Error(id, r.Decision)
+		}
+		g.ChangeECS = ""
+		if r := g.Compile(strings.Fields("aws ecs describe-services --cluster demo --services a"), "session"); r.Decision.Effect != policy.Deny {
+			t.Error(id, r.Decision)
 		}
 	}
 }

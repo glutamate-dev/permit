@@ -37,8 +37,6 @@ func Run(args []string) error {
 		return Explain(args[1:], os.Stdout)
 	case "setup", "console", "inspect", "doctor":
 		return workspaceCommand(args, os.Stdout)
-	case "policy":
-		return policyTemplate(args[1:], os.Stdout)
 	}
 	if args[0] == "local" {
 		return local(args[1:])

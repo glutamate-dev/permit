@@ -10,17 +10,23 @@ import (
 	"github.com/glutamate-dev/permit/internal/testfixture"
 )
 
-func TestLocalQueryAfterProjection(t *testing.T) {
-	raw := []byte(`{"Functions":[{"FunctionName":"api","Environment":{"Variables":{"TOKEN":"private"}},"Timeout":3}],"NextMarker":"private"}`)
-	projected, err := aws.Scope{Preset: aws.Metadata}.Reads()["lambda list-functions"].Project(raw)
+func masked(t *testing.T, key, raw string) []byte {
+	t.Helper()
+	r, _ := aws.Scope{Profile: "test", Account: "000000000000", Region: "eu-central-1", Cluster: "*"}.Compile(strings.Fields(key), "session")
+	data, err := r.Masked([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return data
+}
+
+func TestLocalQueryAfterMasking(t *testing.T) {
+	response := masked(t, "lambda list-functions", `{"Functions":[{"FunctionName":"api","Environment":{"Variables":{"TOKEN":"private"}},"Timeout":3}],"NextMarker":"more"}`)
 	for _, test := range []struct {
 		options []string
 		want    string
 	}{
-		{[]string{"--query", "Functions[0].Environment.Variables.TOKEN"}, "null\n"},
+		{[]string{"--query", "Functions[0].Environment.Variables.TOKEN"}, "\"[masked by Permit]\"\n"},
 		{[]string{"--output=text", "--query=Functions[].[FunctionName,Timeout]"}, "api\t3\n"},
 		{[]string{"--query", "Functions[?Timeout > `1`].FunctionName", "--output", "text"}, "api\n"},
 		{[]string{"--query", "Functions[0].FunctionName", "--output", "json"}, "\"api\"\n"},
@@ -31,33 +37,8 @@ func TestLocalQueryAfterProjection(t *testing.T) {
 			t.Fatal(cmd, err)
 		}
 		var out, warn bytes.Buffer
-		if err = p.Print(projected, &out, &warn); err != nil || out.String() != test.want || !strings.Contains(warn.String(), "_permitTruncated") || strings.Contains(warn.String(), "private") {
+		if err = p.Print(response, &out, &warn); err != nil || out.String() != test.want || !strings.Contains(warn.String(), "_permitTruncated") || !strings.Contains(warn.String(), "_permitMasked") || strings.Contains(warn.String(), "private") {
 			t.Fatal(err, out.String(), warn.String())
-		}
-	}
-}
-
-func TestWarnAboutOmittedValues(t *testing.T) {
-	projected, err := aws.Scope{Preset: aws.Metadata}.Reads()["cloudwatch describe-alarms"].Project([]byte(`{"MetricAlarms":[{"AlarmName":"private name","StateValue":"ALARM"}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, options := range []string{"--query MetricAlarms[].StateValue", "--output text", ""} {
-		_, p, err := ParseOutput(strings.Fields("cloudwatch describe-alarms " + options))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out, warn bytes.Buffer
-		if err = p.Print(projected, &out, &warn); err != nil || strings.Contains(out.String()+warn.String(), "private") {
-			t.Fatal(err, out.String(), warn.String())
-		}
-		// Plain JSON carries the marker itself.
-		where := warn.String()
-		if options == "" {
-			where = out.String()
-		}
-		if !strings.Contains(where, "_permitOmitted") || !strings.Contains(where, "MetricAlarms.AlarmName") {
-			t.Fatal(options, where)
 		}
 	}
 }
@@ -75,7 +56,7 @@ func TestRefuseInvalidOutputOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = testfixture.Scope.Command(cmd); err == nil {
+		if _, d := testfixture.Scope.Compile(cmd, "session"); d.ErrorValue() == nil {
 			t.Fatal(cmd)
 		}
 	}

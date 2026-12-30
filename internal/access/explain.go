@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
@@ -22,6 +23,7 @@ func Explain(r Request) Explanation {
 	e := Explanation{Decision: r.Decision, Offline: true, Fields: r.rule.Fields, Limits: r.rule.Limits, Names: r.rule.Names}
 	if r.AWS != nil && r.Decision.Effect == policy.Allow {
 		e.Actions = r.rule.Requires
+		e.Names = aws.RecordedNames(r.AWS.Key())
 	}
 	return e
 }

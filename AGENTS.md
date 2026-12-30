@@ -13,7 +13,7 @@ dispatches the `aws` alias.
   Exercise denial, uncertainty and recording failure alongside success.
 - Keep raw arguments, credentials, logs and response bodies out of
   evidence. Add tests for approved names and rejected inputs whenever
-  expanding a projection. Use synthetic data for fixtures.
+  recording another name. Use synthetic data for fixtures.
 - Run `go test -race -count=1 ./...` and `go vet ./...`. The macOS native
   suite uses `go build .` followed by
   `PERMIT_TEST_NATIVE=1 go test -race -count=1 -run '^TestNative' ./internal/broker`.

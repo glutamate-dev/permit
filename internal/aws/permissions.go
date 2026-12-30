@@ -4,24 +4,28 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/glutamate-dev/permit/internal/aws/commands"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
-const (
-	Diagnostics = "ecs-diagnostics"
-	Metadata    = "aws-metadata"
-)
+// ReadsID is the rule behind every read in the catalog.
+const ReadsID = "aws.reads"
 
-func (s Scope) PresetName() string {
-	if s.Preset == "" {
-		return Diagnostics
+func readsRef() policy.Ref    { return policy.Builtin(ReadsID, 2) }
+func identityRef() policy.Ref { return policy.Builtin(ruleID(IdentityKey), 2) }
+func summaryRef() policy.Ref  { return policy.Builtin(ruleID(SummaryKey), 2) }
+
+// ruleID names one read for an exclusion.
+func ruleID(key string) string { return "aws." + strings.ReplaceAll(key, " ", ".") }
+
+// Excludable reports whether an operator can switch off this rule or read.
+func Excludable(id string) bool {
+	key, ok := strings.CutPrefix(id, "aws.")
+	if !ok {
+		return false
 	}
-	return s.Preset
-}
-
-// Each preset includes everything that a lower one allows.
-func presetRank(name string) int {
-	return slices.Index([]string{Diagnostics, Metadata, AllReads}, name)
+	words := strings.SplitN(key, ".", 2)
+	return id == ReadsID || len(words) == 2 && permitted(words) == nil
 }
 
 func (s Scope) exclusions() []string {
@@ -31,10 +35,11 @@ func (s Scope) exclusions() []string {
 	return strings.Split(s.Deny, ",")
 }
 
-func Selection(preset, cluster, deny string) (Scope, error) {
-	s := Scope{Preset: preset, Cluster: LocalCluster(cluster), Deny: deny}
+// Selection checks limits that are not bound to a login yet.
+func Selection(cluster, deny string) (Scope, error) {
+	s := Scope{Cluster: LocalCluster(cluster), Deny: deny}
 	if !s.validSelection() {
-		return Scope{}, policy.UsageError("Choose a built-in preset, a valid cluster and known AWS rule IDs")
+		return Scope{}, policy.UsageError("Choose a valid cluster and known AWS rule IDs")
 	}
 	return s, nil
 }
@@ -43,80 +48,92 @@ func (s Scope) validSelection() bool {
 	if s.Cluster != "" && s.Cluster != "*" && !SimpleID.MatchString(s.Cluster) {
 		return false
 	}
-	if presetRank(s.PresetName()) < 0 {
-		return false
-	}
 	denied := s.exclusions()
 	for i, id := range denied {
-		if !excludable(id) || slices.Contains(denied[:i], id) {
+		if !Excludable(id) || slices.Contains(denied[:i], id) {
 			return false
 		}
 	}
 	return true
 }
 
-func diagnostic(key string) bool {
-	switch key {
-	case "sts get-caller-identity", "ecs list-clusters", "ecs describe-clusters",
-		"ecs list-services", "ecs describe-services", SummaryKey,
-		"ecs describe-task-definition", "ecs list-tasks", "ecs describe-tasks", "ecs list-container-instances", "ecs describe-container-instances":
-		return true
-	}
-	return false
-}
-
-// Identity verification is a mandatory host precondition. A denial of the
-// public STS read still prevents the agent from requesting its result.
-func (s Scope) Restriction(op Operation) error {
-	if slices.Contains(s.exclusions(), op.Ref().ID) {
+// Restriction explains why the operator's limits exclude a read. Verifying
+// the identity is the host's own precondition. Switching off the public
+// identity read only prevents an agent from requesting its result.
+func (s Scope) Restriction(key string) error {
+	denied := s.exclusions()
+	if slices.Contains(denied, ruleID(key)) {
 		return policy.ScopeError("This read is explicitly disabled by the operator")
 	}
-	if presetRank(s.PresetName()) < presetRank(Metadata) && !diagnostic(op.Key) {
-		return policy.ScopeError("Read outside the selected preset. Run permit rules")
+	if key == IdentityKey {
+		return nil
 	}
-	if s.Cluster == "" && op.NeedsCluster() {
-		return policy.ScopeError("ECS cluster reads are disabled for this checkout")
+	if slices.Contains(denied, ReadsID) {
+		return policy.ScopeError("AWS reads are disabled by the operator")
 	}
-	if op.Key == SummaryKey {
-		for _, key := range []string{"ecs list-services", "ecs describe-services"} {
-			if s.Restriction(operations[key]) != nil {
+	if key == SummaryKey {
+		for _, step := range []string{"ecs list-services", "ecs describe-services"} {
+			if slices.Contains(denied, ruleID(step)) {
 				return policy.ScopeError("A required ECS read is disabled by the operator")
 			}
 		}
+		key = "ecs list-services"
+	}
+	if s.Cluster == "*" || !strings.HasPrefix(key, "ecs ") || slices.Contains(accountWide, key) {
+		return nil
+	}
+	if s.Cluster == "" {
+		return policy.ScopeError("ECS cluster reads are disabled for this checkout")
+	}
+	if !takesCluster(key) {
+		return policy.ScopeError("Permit cannot limit this command to one ECS cluster. Ask the operator to run it")
 	}
 	return nil
 }
 
-// Reads drives help, the console and the operator's policy snapshot.
-// The broker always validates the original request independently.
-func (s Scope) Reads() map[string]Operation {
-	reads := make(map[string]Operation)
+// Reads lists every permitted read for help and the console, Permit's own
+// first. The broker always validates the original request independently.
+func (s Scope) Reads() []string {
 	if !s.validSelection() {
-		return reads
+		return nil
 	}
-	add := func(op Operation) {
-		if s.Restriction(op) != nil {
-			return
+	var all []string
+	for _, service := range commands.Services() {
+		all = append(all, s.ServiceReads(service)...)
+	}
+	slices.Sort(all)
+	for _, key := range []string{IdentityKey, SummaryKey} {
+		all = slices.DeleteFunc(all, func(k string) bool { return k == key })
+		if s.Restriction(key) == nil {
+			all = slices.Insert(all, 0, key)
 		}
-		op = op.clone()
-		if s.Cluster == "*" || s.Cluster == "default" {
-			for i := range op.Options {
-				if op.Options[i].Name == "cluster" {
-					op.Options[i].Optional = true
-				}
-			}
-		}
-		reads[op.Key] = op
 	}
-	for _, op := range operations {
-		add(op)
+	return all
+}
+
+// ServiceReads lists the permitted reads of one service.
+func (s Scope) ServiceReads(service string) []string {
+	reads := commands.Reads(service)
+	if service == "ecs" {
+		reads = append(reads, SummaryKey)
+		slices.Sort(reads)
 	}
-	add(summaryOperation)
-	return reads
+	return slices.DeleteFunc(reads, func(key string) bool {
+		return strings.Count(key, " ") != 1 || s.Restriction(key) != nil
+	})
+}
+
+// Syntax shows how to call a read.
+func Syntax(key string) string {
+	if key == SummaryKey {
+		return key + " [--cluster VALUE]"
+	}
+	c, _ := commands.Lookup(strings.Fields(key))
+	return c.Syntax()
 }
 
 func (s Scope) PreviewScope(source string) policy.Scope {
-	scope := policy.Scope{Source: source, Region: s.Region, Cluster: ClusterLabel(s.Cluster), Preset: s.PresetName()}
+	scope := policy.Scope{Source: source, Region: s.Region, Cluster: ClusterLabel(s.Cluster)}
 	if source != "session" && len(s.Account) == 12 {
 		scope.Account = s.Account[8:]
 		scope.RolePinned = s.RoleID != ""
@@ -124,14 +141,39 @@ func (s Scope) PreviewScope(source string) policy.Scope {
 	return scope
 }
 
+// Rules describes what this scope allows. The catalog digest makes a changed
+// set of reads visible in a rules diff.
 func (s Scope) Rules(source string) policy.Snapshot {
 	var rules []policy.Rule
-	for _, op := range s.Reads() {
-		rules = append(rules, op.rule(s.Cluster))
+	add := func(key string, r policy.Rule) {
+		if s.validSelection() && s.Restriction(key) == nil {
+			r.Effect, r.Capability = policy.Allow, "aws.reads"
+			rules = append(rules, r)
+		}
 	}
-	if s.PresetName() == AllReads && s.validSelection() && !slices.Contains(s.exclusions(), ReadsID) {
-		rules = append(rules, s.readsRule())
+	add(IdentityKey, policy.Rule{Ref: identityRef(), Action: IdentityKey, Requires: []string{"sts:GetCallerIdentity"},
+		Limits: []string{"verified identity"}, Fields: []string{"Account"},
+		Example: "aws " + IdentityKey, Blocked: "aws " + IdentityKey + " --debug"})
+	example := "aws " + SummaryKey
+	if s.Cluster != "*" {
+		example += " --cluster " + s.Cluster
 	}
+	add(SummaryKey, policy.Rule{Ref: summaryRef(), Action: SummaryKey, Requires: []string{"ecs:ListServices", "ecs:DescribeServices"},
+		Options: []policy.Option{{Name: "cluster", Optional: s.Cluster == "*", Limit: "session cluster", Resource: true}},
+		Limits:  []string{"verified identity", "ECS cluster scope", "up to 100 services in batches of 10"},
+		Fields: []string{"cluster", "services.serviceName", "services.status", "services.runningCount",
+			"services.desiredCount", "services.pendingCount", "unknown", "_permitTruncated"},
+		Names: []string{"cluster", "services.serviceName"}, Example: example, Blocked: example + " --debug"})
+	limits := []string{"verified identity", "approved region", "up to 1000 items unless max-items is specified",
+		"no waiters, stored content, credentials or changes", "commands of " + commands.Version() + " catalog " + commands.Digest()}
+	if s.Cluster != "*" {
+		limits = append(limits, "ECS cluster scope")
+	}
+	add(ReadsID, policy.Rule{Ref: readsRef(), Action: "aws reads", Group: true,
+		Requires: []string{"the IAM read action of each command"}, Limits: limits,
+		Fields:  []string{"the full response with recognized secrets masked"},
+		Names:   []string{"reviewed resource names of common reads"},
+		Example: "aws rds describe-db-snapshots --max-items 20", Blocked: "aws rds describe-db-snapshots --endpoint-url https://example.com"})
 	snapshot := policy.Effective(s.PreviewScope(source), rules...)
 	snapshot.Excluded = s.exclusions()
 	slices.Sort(snapshot.Excluded)
@@ -139,12 +181,7 @@ func (s Scope) Rules(source string) policy.Snapshot {
 }
 
 func (s Scope) Summary() string {
-	label := s.PresetName()
-	if label == Metadata {
-		label += " · account-wide + global"
-	} else if label == AllReads {
-		label += " · every read, secrets masked"
-	}
+	label := "Every read · secrets masked"
 	if s.Deny != "" {
 		label += " · limits applied"
 	}
@@ -154,15 +191,8 @@ func (s Scope) Summary() string {
 // A changes launch adds the ability to submit a plan for host review.
 // Its state inspection requires these reads within one pinned cluster.
 func (s Scope) CanPropose() bool {
-	if s.ValidateLocal() != nil || s.RoleID == "" || !SimpleID.MatchString(s.Cluster) {
-		return false
-	}
-	for _, key := range []string{"ecs describe-services", "ecs describe-task-definition"} {
-		if s.Restriction(operations[key]) != nil {
-			return false
-		}
-	}
-	return true
+	return s.ValidateLocal() == nil && s.RoleID != "" && SimpleID.MatchString(s.Cluster) &&
+		s.Restriction("ecs describe-services") == nil && s.Restriction("ecs describe-task-definition") == nil
 }
 
 func (s Scope) PinECS(cluster string) (Scope, error) {
@@ -176,43 +206,6 @@ func (s Scope) PinECS(cluster string) (Scope, error) {
 	return s, nil
 }
 
-// Without adds operator exclusions. Other rule IDs do not apply here.
-func (s Scope) Without(ids []string) Scope {
-	denied := s.exclusions()
-	for _, id := range ids {
-		next := s
-		next.Deny = id
-		if strings.HasPrefix(id, "aws.") && next.validSelection() && !slices.Contains(denied, id) {
-			denied = append(denied, id)
-		}
-	}
-	s.Deny = strings.Join(denied, ",")
-	return s
-}
-
-// Including lifts an exclusion or selects the wider preset for one rule. It
-// also returns every rule that this newly exposes.
-func (s Scope) Including(id string) (Scope, []string) {
-	next := s
-	next.Deny = strings.Join(slices.DeleteFunc(s.exclusions(), func(v string) bool { return v == id }), ",")
-	if id == ReadsID {
-		// This rule stands for every read, so nothing else is newly exposed.
-		next.Preset = AllReads
-		return next, []string{id}
-	}
-	if _, ok := next.Rules("checkout").Lookup(id); !ok && next.PresetName() == Diagnostics {
-		next.Preset = Metadata
-	}
-	var added []string
-	before := s.Rules("checkout")
-	for _, r := range next.Rules("checkout").Rules {
-		if _, ok := before.Lookup(r.ID); !ok {
-			added = append(added, r.ID)
-		}
-	}
-	return next, added
-}
-
 // ForChanges keeps only what a plan depends on. The inspection reads are
 // mandatory, so later toggles of unrelated reads cannot make a plan stale.
 func (s Scope) ForChanges(cluster string) (Scope, error) {
@@ -220,31 +213,43 @@ func (s Scope) ForChanges(cluster string) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	s.Preset, s.Deny = Diagnostics, ""
+	s.Deny = ""
 	return s, nil
 }
 
-// Within reports whether a proposed AWS selection stays inside an approved
-// scope. Check pins separately because the same operation can target more
-// clusters. Keep explicit exclusions even when a preset currently hides them.
+// Without adds operator exclusions. Other rule IDs do not apply here.
+func (s Scope) Without(ids []string) Scope {
+	denied := s.exclusions()
+	for _, id := range ids {
+		if Excludable(id) && !slices.Contains(denied, id) {
+			denied = append(denied, id)
+		}
+	}
+	s.Deny = strings.Join(denied, ",")
+	return s
+}
+
+// Including lifts one exclusion.
+func (s Scope) Including(id string) Scope {
+	s.Deny = strings.Join(slices.DeleteFunc(s.exclusions(), func(v string) bool { return v == id }), ",")
+	return s
+}
+
+// Excludes reports whether the operator's limits leave out a rule or read.
+func (s Scope) Excludes(id string) bool {
+	if id == ReadsID {
+		return slices.Contains(s.exclusions(), id)
+	}
+	return s.Restriction(strings.Replace(strings.TrimPrefix(id, "aws."), ".", " ", 1)) != nil
+}
+
+// Within reports whether proposed limits stay inside an approved scope.
 func (s Scope) Within(approved Scope) bool {
 	if s.ValidateLocal() != nil || approved.ValidateLocal() != nil ||
 		s.Profile != approved.Profile || s.Account != approved.Account || s.RoleID != approved.RoleID || s.Region != approved.Region ||
-		s.Cluster != "" && approved.Cluster != "*" && s.Cluster != approved.Cluster ||
-		presetRank(s.PresetName()) > presetRank(approved.PresetName()) {
+		s.Cluster != "" && approved.Cluster != "*" && s.Cluster != approved.Cluster {
 		return false
 	}
 	denied := s.exclusions()
-	for _, id := range approved.exclusions() {
-		if !slices.Contains(denied, id) {
-			return false
-		}
-	}
-	allowed := approved.Reads()
-	for key := range s.Reads() {
-		if _, ok := allowed[key]; !ok {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(approved.exclusions(), func(id string) bool { return !slices.Contains(denied, id) })
 }

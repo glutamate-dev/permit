@@ -25,7 +25,7 @@ type Presentation struct {
 	text  bool
 }
 
-var badQuery = policy.UsageError("Invalid JMESPath query for the selected metadata")
+var badQuery = policy.UsageError("Invalid JMESPath query for this response")
 
 func ParseOutput(args []string) ([]string, Presentation, error) {
 	var p Presentation
@@ -72,9 +72,6 @@ func (p Presentation) Print(data []byte, w, warnings io.Writer) error {
 	if obj, ok := value.(map[string]any); ok && (p.text || p.query != nil) {
 		if obj["_permitTruncated"] == true {
 			fmt.Fprintln(warnings, "Permit: partial result (_permitTruncated). Some resources may be missing.")
-		}
-		if fields, ok := obj["_permitOmitted"].([]any); ok {
-			fmt.Fprintln(warnings, "Permit: values withheld by filtering (_permitOmitted):", strings.Trim(fmt.Sprint(fields), "[]"))
 		}
 		if fields, ok := obj["_permitMasked"].([]any); ok {
 			noun := "fields"

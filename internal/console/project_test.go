@@ -18,7 +18,7 @@ sso_account_id = 123456789012
 `)
 	root := t.TempDir()
 	path := filepath.Join(root, settings.ProjectFile)
-	data := `{"version":1,"preset":"ecs-diagnostics","cluster":"staging","deny":["aws.ecs.list-services"]}`
+	data := `{"version":1,"cluster":"staging","deny":["aws.ecs.list-services"]}`
 	if err := os.WriteFile(path, []byte(data), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +29,8 @@ sso_account_id = 123456789012
 	if !strings.Contains(render(t, c, 80, 24), ".permit.json") || c.Scope.Profile != "" {
 		t.Fatal("missing draft label or active scope")
 	}
-	press(c, "\x12\r")
-	if c.page != review || c.proposed().Preset != aws.Diagnostics || c.proposed().Cluster != "staging" {
+	press(c, "\r")
+	if c.page != review || c.proposed().Cluster != "staging" {
 		t.Fatal(c.page, c.proposed())
 	}
 	press(c, "r")
@@ -59,7 +59,7 @@ sso_account_id = 123456789012
 	if err != nil || !c.quit || got.RoleID != role.ID || got.Profile != "dev" || got.Deny != "aws.ecs.list-services" || got.Cluster != "staging" {
 		t.Fatal(got, err)
 	}
-	if err := os.WriteFile(path, []byte(strings.Replace(data, aws.Diagnostics, aws.Metadata, 1)), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Replace(data, `"aws.ecs.list-services"`, "", 1)), 0644); err != nil {
 		t.Fatal(err)
 	}
 	p, err := settings.ReadProject(root)
@@ -71,7 +71,7 @@ sso_account_id = 123456789012
 		t.Fatal(err)
 	}
 	c = NewProject(home, root, s, p, view)
-	if c.page != permissions || !strings.Contains(strings.Join(c.lines, "\n"), "+ aws.iam.list-roles") {
+	if c.page != permissions || !strings.Contains(strings.Join(c.lines, "\n"), "- Disabled · aws.ecs.list-services") {
 		t.Fatal("missing project diff")
 	}
 	press(c, "y\x1b\x1b")
@@ -100,7 +100,7 @@ func TestFirstSetupDiscoversOnlyLocalProject(t *testing.T) {
 	if err != nil || c.project != nil {
 		t.Fatal("unexpected project inheritance", err)
 	}
-	if err := os.WriteFile(path, []byte(`{"version":1,"preset":"aws-metadata","cluster":"-"}`), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(`{"version":1,"cluster":"-"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	c, err = FirstSetup(home, root, false)

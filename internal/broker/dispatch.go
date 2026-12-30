@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/audit"
@@ -115,33 +114,23 @@ func (b AWS) traced(t *audit.Trace) AWS {
 }
 
 func (b AWS) readAWS(r aws.Read, t *audit.Trace, out *audit.Outcome) ([]byte, error) {
-	run := func(b AWS) ([]byte, error) { return b.runApproved(r.Command) }
-	if r.Wide {
-		run = func(b AWS) ([]byte, error) { return b.maskedRead(r) }
-	}
-	data, err := run(b.traced(t))
+	data, err := b.traced(t).read(r)
 	if err != nil {
 		return nil, err
 	}
-	out.Returned = b.Scope.Returned(r.Operation, data)
-	var summary struct {
-		Services  []json.RawMessage
-		Unknown   []json.RawMessage
-		Truncated bool     `json:"_permitTruncated"`
-		Omitted   []string `json:"_permitOmitted"`
+	out.Returned = b.Scope.Returned(r.Key(), data)
+	var page struct {
+		Services, Unknown []json.RawMessage
+		Truncated         bool `json:"_permitTruncated"`
 	}
-	if r.Wide {
-		var page struct {
-			Truncated bool `json:"_permitTruncated"`
+	if json.Unmarshal(data, &page) == nil {
+		out.Partial = page.Truncated
+		switch r.Key() {
+		case aws.SummaryKey:
+			out.Services, out.Partial = len(page.Services), page.Truncated || len(page.Unknown) > 0
+		case "ecs describe-services":
+			out.Services = len(page.Services)
 		}
-		out.Partial = json.Unmarshal(data, &page) == nil && page.Truncated
-		return data, nil
-	}
-	if json.Unmarshal(data, &summary) == nil {
-		if strings.HasPrefix(r.Operation.Key, "ecs ") {
-			out.Services = len(summary.Services)
-		}
-		out.Partial = summary.Truncated || len(summary.Omitted) > 0 || len(summary.Unknown) > 0
 	}
 	return data, nil
 }

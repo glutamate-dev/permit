@@ -17,13 +17,17 @@ type Grants struct {
 	// ChangeECS names the one cluster that a proposal may target.
 	ChangeECS    string
 	ChangeStatus bool
-	// Off lists rule IDs that the operator disabled.
+	// Off lists rules and single reads that the operator disabled.
 	Off []string
 	// Unavailable explains why access that is switched on cannot be used,
 	// keyed by the first word of a request. The hints are static host text
 	// and may reach the client.
 	Unavailable map[string]string
 }
+
+// reads applies the switches to the scope. Single reads have no rule of their
+// own, so removing rules alone would not exclude them.
+func (g Grants) reads() aws.Scope { return g.AWS.Without(g.Off) }
 
 // A partially initialized scope or a proposal cluster outside it
 // invalidates the whole set.
@@ -35,7 +39,7 @@ func (g Grants) valid() bool {
 		if g.AWS == nil {
 			return false
 		}
-		if _, err := g.AWS.PinECS(g.ChangeECS); err != nil {
+		if _, err := g.reads().PinECS(g.ChangeECS); err != nil {
 			return false
 		}
 	}
@@ -67,7 +71,7 @@ func (g Grants) Rules(source string) policy.Snapshot {
 	var rules []policy.Rule
 	var excluded []string
 	if g.AWS != nil {
-		reads := g.AWS.Rules(source)
+		reads := g.reads().Rules(source)
 		scope, rules, excluded = reads.Scope, slices.Clone(reads.Rules), slices.Clone(reads.Excluded)
 	}
 	var scopes map[string]policy.Scope
@@ -141,7 +145,7 @@ func (g Grants) compile(args []string, s policy.Snapshot) Request {
 	var r Request
 	switch {
 	case args[0] == "aws" && g.AWS != nil:
-		op, d := g.AWS.Compile(args[1:], source)
+		op, d := g.reads().Compile(args[1:], source)
 		r.Decision, r.AWS, r.Requested = d, &op, op.Requested
 	case args[0] == "changes" && (g.ChangeECS != "" || g.ChangeStatus && len(args) > 1 && args[1] == "status"):
 		s.Scope = s.ScopeOf("changes")

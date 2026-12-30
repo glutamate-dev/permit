@@ -38,14 +38,16 @@ outside OpenTofu, so the plan stands.
 ## 3 · Every `aws` command
 
 Done: the catalog of all commands, a strict parser, masking, `permit explain`
-for any command, the `aws-reads` preset and an `aws` wrapper for any shell. A
-first live run of 70 reads found no unmasked secret and no needless refusal.
+for any command, an `aws` wrapper for any shell and one rule for all reads in
+place of presets and field projections. A first live run of 70 reads found no
+unmasked secret and no needless refusal.
 
 - Connect changes that a person confirmed in the wrapper with CloudTrail, so
   that `permit reconcile` can list them as planned.
 - Review the other fields that AWS marks as sensitive as a whole, such as
   Bedrock flow definitions.
-- Then let `aws-reads` replace the narrower presets and field projections.
+- Limit a session to selected services, if the IAM role turns out to be too
+  coarse for that.
 - Compare the parser with the real CLI offline, using
   `--generate-cli-skeleton`, whenever the catalog changes.
 

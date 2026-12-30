@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestCheckoutRuleDriftRequiresNewApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := aws.Scope{Profile: "test", Region: "us-east-1", Account: "123456789012", Cluster: "demo", Preset: aws.Metadata, Deny: "aws.iam.list-roles"}
+	s := aws.Scope{Profile: "test", Region: "us-east-1", Account: "123456789012", Cluster: "demo", Deny: "aws.iam.list-roles"}
 	if _, err = Checkout(home, root, &s); err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +68,44 @@ func TestCheckoutRuleDriftRequiresNewApproval(t *testing.T) {
 	}
 	if got, err := LaunchScope(home, root); err != nil || got != s {
 		t.Fatal(got, err)
+	}
+}
+
+// Approvals of a narrower preset stay readable for a review. They must never
+// turn into full read access by themselves.
+func TestPresetApprovalNeedsReview(t *testing.T) {
+	for _, preset := range []string{"", "ecs-diagnostics", "aws-metadata", "aws-reads"} {
+		home := t.TempDir()
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := aws.Scope{Profile: "test", Region: "us-east-1", Account: "123456789012", Cluster: "demo"}
+		if _, err = Checkout(home, root, &s); err != nil {
+			t.Fatal(err)
+		}
+		previousApproval(t, checkoutPath(home, root), func(a *approval) {
+			a.Configuration = json.RawMessage(`{"Preset":"` + preset + `",` + string(a.Configuration[1:]))
+			a.Accepted.Scope.Preset = "ecs-diagnostics"
+			a.Accepted.Rules = []policy.Rule{{Ref: policy.Builtin("aws.ecs.list-clusters", 1), Action: "ecs list-clusters", Effect: policy.Allow, Capability: "aws.metadata",
+				Example: "aws ecs list-clusters", Blocked: "aws ecs list-clusters --debug"}}
+		})
+		if got, err := LaunchScope(home, root); !errors.Is(err, ErrChanged) || got != (aws.Scope{}) || len(SavedScopes(home)) != 0 {
+			t.Fatal(preset, got, err)
+		}
+		if g := LoadAccess(home, root); g.AWS != nil || g.Unavailable["aws"] != ErrChanged.Error() {
+			t.Fatal(preset, g)
+		}
+		got, view, err := ReviewCheckout(home, root)
+		if err != nil || got != s || !view.Changed() {
+			t.Fatal(preset, got, err)
+		}
+		if diff := policy.Diff(view.Accepted, view.Current); !slices.ContainsFunc(diff, func(d policy.Difference) bool { return d.ID == aws.ReadsID && d.Kind == "added" }) {
+			t.Fatal("the review does not show the wider access", diff)
+		}
+		if err := SwitchOn(home, root, []string{"aws"}, ""); !errors.Is(err, ErrChanged) {
+			t.Fatal("a switch skipped the review", err)
+		}
 	}
 }
 

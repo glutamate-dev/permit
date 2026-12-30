@@ -41,7 +41,6 @@ const (
 
 // State belongs to the event loop. Workers only receive copies of the request.
 type Console struct {
-	draftPreset                    string
 	project                        *settings.Project
 	home, cwd                      string
 	Scope                          aws.Scope
@@ -58,7 +57,7 @@ type Console struct {
 	StartAfter                     string
 	Ready                          bool // the operator chose to start
 	access                         accessState
-	catalog                        map[string]aws.Operation
+	catalog                        []string // permitted reads
 	offset, cursor                 int
 	maxWidth                       int
 	title, agent                   string
@@ -135,14 +134,14 @@ func (c *Console) finish(r completion) {
 		c.record("ok", c.title)
 		c.showLines(result, out.String())
 		truncated := bytes.Contains(r.data, []byte(`"_permitTruncated":true`))
-		omitted := bytes.Contains(r.data, []byte(`"_permitOmitted":[`))
+		masked := bytes.Contains(r.data, []byte(`"_permitMasked":[`))
 		switch {
-		case truncated && omitted:
-			c.notice = "Partial result · values withheld, see JSON"
+		case truncated && masked:
+			c.notice = "Partial result · secrets masked, see JSON"
 		case truncated:
 			c.notice = "Partial result · AWS returned a continuation marker"
-		case omitted:
-			c.notice = "Values withheld by filtering, see JSON"
+		case masked:
+			c.notice = "Secrets masked, see _permitMasked"
 		}
 	}
 }

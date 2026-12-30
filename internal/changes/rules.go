@@ -45,17 +45,11 @@ func StatusRule() policy.Rule {
 }
 
 // planRules describes the authority one plan depends on. Its digest is part
-// of the plan and of retained recovery records, independent of any other
-// access the session has.
+// of the plan and of retained recovery records, independent of the reads or
+// any other access the session has.
 func planRules(ecs aws.Scope) policy.Snapshot {
 	base := ecs.Rules("session")
-	rules := Rules()
-	for _, r := range base.Rules {
-		if aws.ChangeRead(r.Action) {
-			rules = append(rules, r)
-		}
-	}
-	result := policy.Effective(base.Scope, rules...)
+	result := policy.Effective(base.Scope, Rules()...)
 	result.Excluded = base.Excluded
 	return result
 }

@@ -58,7 +58,7 @@ func Doctor(w io.Writer, home string, s aws.Scope) error {
 	fmt.Fprintf(w, "  LIVE  %s · …%s · %s · ECS %s · %s\n", s.Profile, s.Account[8:], s.Region, aws.ClusterLabel(s.Cluster), s.PinLabel())
 
 	for _, line := range []string{"iam create-user", "secretsmanager get-secret-value", "s3api get-object", "ec2 describe-instances --profile other"} {
-		if _, err := s.Command(strings.Fields(line)); !errors.Is(err, policy.ErrDenied) {
+		if _, d := s.Compile(strings.Fields(line), "checkout"); !errors.Is(d.ErrorValue(), policy.ErrDenied) {
 			return errors.New("broker denial self-test failed")
 		}
 	}

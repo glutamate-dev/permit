@@ -54,7 +54,6 @@ func (c *Console) setupForm() {
 	c.saved = nil
 	c.pos = 0
 	s := c.Scope
-	c.draftPreset = s.Preset
 	c.draft = [4]string{s.Profile, s.Account, s.Region, s.Cluster}
 	if s.Profile != "" {
 		c.draft[3] = aws.ClusterInput(s.Cluster)
@@ -136,11 +135,10 @@ func (c *Console) proposed() aws.Scope {
 		return c.project.Apply(aws.Scope{Profile: c.draft[0], Account: c.draft[1], Region: c.draft[2]})
 	}
 	sel := c.Scope
-	sel.Preset = c.draftPreset
 	if len(c.saved) > 0 && c.pos < len(c.saved) {
 		sel = c.saved[c.pos]
 	}
-	return aws.Scope{Preset: sel.Preset, Deny: sel.Deny, Profile: c.draft[0], Account: c.draft[1], Region: c.draft[2], Cluster: aws.LocalCluster(c.draft[3])}
+	return aws.Scope{Deny: sel.Deny, Profile: c.draft[0], Account: c.draft[1], Region: c.draft[2], Cluster: aws.LocalCluster(c.draft[3])}
 }
 
 func (c *Console) verify(s aws.Scope) {
@@ -222,6 +220,6 @@ func (c *Console) showRules() {
 		}
 		source = "hypothetical"
 	}
-	c.title, c.back = d.PresetName(), c.page
+	c.title, c.back = "AWS rules", c.page
 	c.showLines(permissions, display.Rules(d.Rules(source)))
 }

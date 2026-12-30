@@ -5,7 +5,6 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 
-	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/broker"
 	"github.com/glutamate-dev/permit/internal/policy"
 	"github.com/glutamate-dev/permit/internal/settings"
@@ -131,18 +130,6 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 				c.quit = true
 			} else {
 				c.page = browse
-			}
-		case tcell.KeyCtrlR:
-			if c.project != nil {
-				return
-			}
-			switch c.proposed().PresetName() {
-			case aws.Diagnostics:
-				c.draftPreset = aws.Metadata
-			case aws.Metadata:
-				c.draftPreset = aws.AllReads
-			default:
-				c.draftPreset = aws.Diagnostics
 			}
 		case tcell.KeyCtrlP:
 			if len(c.choices) > 0 {

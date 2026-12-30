@@ -58,15 +58,17 @@ func HostCLI(s aws.Scope, ctx context.Context, home, cli string) Reader {
 		paged := slices.ContainsFunc(args, func(arg string) bool {
 			return arg == "--max-items" || strings.HasPrefix(arg, "--max-items=")
 		})
-		services := args[0] == "ecs" && args[1] == "list-services" && !paged
-		if paged || services {
+		if args[0] == "ecs" && args[1] == "list-services" && !slices.ContainsFunc(args, manualPage) {
+			// ECS defaults to ten names a page.
+			args = append(slices.Clone(args), "--page-size", "100")
+			if !paged {
+				args = append(args, "--max-items", "100")
+				paged = true
+			}
+		}
+		if paged {
 			// Only bounded counts. The time and size limits apply as well.
 			fixed = slices.DeleteFunc(fixed, func(arg string) bool { return arg == "--no-paginate" })
-		}
-		if services {
-			// ECS defaults to ten names. Bound automatic pagination and keep
-			// continuation tokens out of client input and output.
-			args = append(args, "--page-size", "100", "--max-items", "100")
 		}
 		cmd := exec.CommandContext(c, cli, append(fixed, args...)...)
 		cmd.Dir = home
@@ -92,6 +94,12 @@ func HostCLI(s aws.Scope, ctx context.Context, home, cli string) Reader {
 		}
 		return out.Buffer.Bytes(), nil
 	}
+}
+
+// manualPage finds an option with which the caller chose the pages.
+func manualPage(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	return name == "--page-size" || name == "--max-results" || name == "--next-token"
 }
 
 type Identity struct{ Account, Arn, UserId string }

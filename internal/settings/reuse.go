@@ -38,7 +38,7 @@ func SavedScopes(home string) []aws.Scope {
 	}
 	slices.SortFunc(out, func(a, b aws.Scope) int {
 		return cmp.Or(cmp.Compare(a.Profile, b.Profile), cmp.Compare(a.Account, b.Account),
-			cmp.Compare(a.Region, b.Region), cmp.Compare(a.Cluster, b.Cluster), cmp.Compare(a.RoleID, b.RoleID), cmp.Compare(a.Preset, b.Preset), cmp.Compare(a.Deny, b.Deny))
+			cmp.Compare(a.Region, b.Region), cmp.Compare(a.Cluster, b.Cluster), cmp.Compare(a.RoleID, b.RoleID), cmp.Compare(a.Deny, b.Deny))
 	})
 	return out
 }

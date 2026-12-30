@@ -25,7 +25,7 @@ func TestRulesOfflineEffectiveAndDiff(t *testing.T) {
 	t.Setenv("PERMIT_SESSION", "")
 	t.Setenv("PATH", t.TempDir())
 	var out bytes.Buffer
-	if err := Rules(strings.Fields("--preset ecs-diagnostics --cluster demo --deny aws.ecs.list-services --json"), &out); err != nil {
+	if err := Rules(strings.Fields("--cluster demo --deny aws.ecs.list-services --json"), &out); err != nil {
 		t.Fatal(err)
 	}
 	var result struct {
@@ -38,10 +38,10 @@ func TestRulesOfflineEffectiveAndDiff(t *testing.T) {
 	if _, ok := result.Lookup("aws.ecs.service-status"); ok {
 		t.Fatal("disabled dependency ignored")
 	}
-	if _, ok := result.Lookup("aws.ecs.describe-services"); !ok {
-		t.Fatal("permitted operation missing")
+	if _, ok := result.Lookup(aws.ReadsID); !ok || result.Scope.Cluster != "demo" {
+		t.Fatal("reads missing", result.Scope)
 	}
-	for _, bad := range []string{"--preset unlimited", "--deny aws.ecs.describe-services", "--preset aws-metadata --diff", "--preset ecs-diagnostics --deny aws.ecs.*"} {
+	for _, bad := range []string{"--preset aws-metadata", "--cluster a/b", "--cluster demo --diff", "--deny aws.ecs.*", "--deny aws.rds.delete-db-instance"} {
 		if err := Rules(strings.Fields(bad), io.Discard); policy.Code(err) != "usage" {
 			t.Fatal(bad, err)
 		}
@@ -55,14 +55,14 @@ func TestRulesOfflineEffectiveAndDiff(t *testing.T) {
 		t.Fatal(out.String(), err)
 	}
 	previous := s
-	previous.Preset = aws.Diagnostics
+	previous.Deny = aws.ReadsID
 	view := settings.Review{Accepted: previous.Rules("checkout"), Current: s.Rules("checkout")}
 	out.Reset()
-	if err := printDiff(&out, view, false); err != nil || !strings.Contains(out.String(), "+ aws.iam.list-roles v1") || strings.Contains(out.String(), s.RoleID) {
+	if err := printDiff(&out, view, false); err != nil || !strings.Contains(out.String(), "+ aws.reads v2") || strings.Contains(out.String(), s.RoleID) {
 		t.Fatal("unreviewable diff", err)
 	}
-	// Excluding a rule outside the preset can change the operator's
-	// constraints without changing the list of effective operations.
+	// Excluding a single read changes the operator's limits without changing
+	// the list of rules.
 	previous.Deny = "aws.iam.list-roles"
 	view.Accepted = previous.Rules("checkout")
 	previous.Deny = "aws.sqs.list-queues"
@@ -108,7 +108,7 @@ func TestRulesAndChangeExplanationInsideSession(t *testing.T) {
 	if err := Rules(nil, &out); err != nil || !strings.Contains(out.String(), "ecs.rolling") || !strings.Contains(out.String(), g.Rules("session").Digest()) || strings.Contains(out.String(), "private") {
 		t.Fatal(err, out.String())
 	}
-	for _, flags := range [][]string{{"--preset", aws.Metadata}, {"--cluster="}, {"--grant="}, {"--diff=false"}} {
+	for _, flags := range [][]string{{"--preset", "aws-reads"}, {"--cluster="}, {"--grant="}, {"--diff=false"}} {
 		if err := Rules(flags, io.Discard); !errors.Is(err, policy.ErrDenied) {
 			t.Fatal(flags, err)
 		}
@@ -158,7 +158,7 @@ func TestStatusFiltersByRequest(t *testing.T) {
 	if err := statusAt(home, []string{"--request", id}, &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{id, "aws.ecs.describe-services v1", "services api", "services.serviceName api", "outcome ok", "all retained activity"} {
+	for _, want := range []string{id, "aws.reads v2", "ecs describe-services", "services api", "services.serviceName api", "outcome ok", "all retained activity"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal(want, out.String())
 		}
@@ -188,26 +188,12 @@ func TestRejectMalformedRulesReply(t *testing.T) {
 	}
 }
 
-func TestIAMFollowsEffectivePresetAndExclusions(t *testing.T) {
-	var out bytes.Buffer
-	if err := policyTemplate(strings.Fields("--region eu-central-1 --deny aws.ecs.describe-services"), &out); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "ecs:ListClusters") || strings.Contains(out.String(), "DescribeServices") || strings.Contains(out.String(), "iam:") || strings.Contains(out.String(), "GlobalInventory") {
-		t.Fatal(out.String())
-	}
-	out.Reset()
-	if err := policyTemplate(strings.Fields("--region eu-central-1 --preset aws-metadata"), &out); err != nil || !strings.Contains(out.String(), "iam:ListRoles") {
-		t.Fatal(err, out.String())
-	}
-}
-
 func TestRulesProject(t *testing.T) {
 	t.Setenv("PERMIT_SESSION", "")
 	t.Setenv("PATH", t.TempDir())
 	root := t.TempDir()
 	t.Chdir(root)
-	const data = `{"version":1,"preset":"ecs-diagnostics","cluster":"staging","deny":["aws.ecs.list-services"]}`
+	const data = `{"version":1,"cluster":"staging","deny":["aws.ecs.list-services"]}`
 	if err := os.WriteFile(settings.ProjectFile, []byte(data), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -230,9 +216,8 @@ func TestRulesProject(t *testing.T) {
 	home := t.TempDir()
 	s := testfixture.Scope
 	s.Cluster = "*"
-	s.Preset = aws.Metadata
 	s.Deny = ""
-	if err := os.WriteFile(settings.ProjectFile, []byte(`{"version":1,"preset":"aws-metadata","cluster":"*"}`), 0644); err != nil {
+	if err := os.WriteFile(settings.ProjectFile, []byte(`{"version":1,"cluster":"*"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := settings.SaveProject(home, root, s, true); err != nil {
@@ -242,7 +227,7 @@ func TestRulesProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := hostRules(home, root, false, false, &out); err != nil || !strings.Contains(out.String(), "Disabled · aws.ecs.list-services") || strings.Contains(out.String(), "aws.iam.list-roles") {
+	if err := hostRules(home, root, false, false, &out); err != nil || !strings.Contains(out.String(), "Disabled · aws.ecs.list-services") || strings.Contains(out.String(), "aws.ecs.service-status") {
 		t.Fatal(err, out.String())
 	}
 	out.Reset()

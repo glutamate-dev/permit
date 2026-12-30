@@ -1,6 +1,9 @@
+// Package aws decides which AWS commands a session may run and what a
+// response may contain. It never invokes an AWS client.
 package aws
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -8,33 +11,151 @@ import (
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
-func ChangeRead(key string) bool {
-	return key == "ecs list-services" || key == "ecs describe-services" || key == SummaryKey
+const (
+	// IdentityKey returns the account only, because the full answer can name
+	// the person who signed in.
+	IdentityKey = "sts get-caller-identity"
+	// SummaryKey is Permit's own. It combines two ECS reads.
+	SummaryKey = "ecs service-status"
+
+	maxItems = 1000
+)
+
+var SimpleID = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,254}$`)
+
+// Read is built only by Compile. Only these arguments may be dispatched.
+// Rejected input is never retained.
+type Read struct {
+	Command   []string
+	Requested []policy.Resource
+	Masks     []string // response fields that hold secrets
 }
 
-// Only names from the command catalog can enter history. Never use
-// caller-supplied strings as action labels, even if they look like AWS names.
-func KnownAction(key string) bool {
-	if _, ok := operations[key]; ok || key == SummaryKey {
-		return true
+func (r Read) Key() string { return r.Command[0] + " " + r.Command[1] }
+
+// Compile checks a request against the catalog and the operator's limits. A
+// preview uses the same path, so it cannot differ from the live decision.
+func (s Scope) Compile(args []string, source string) (Read, policy.Decision) {
+	r, action, condition, err := s.compile(args)
+	ref, reason := readsRef(), "Catalogued read. Recognized secrets are masked, others may remain"
+	switch action {
+	case IdentityKey:
+		ref, reason = identityRef(), "Returns the verified account only"
+	case SummaryKey:
+		ref, reason = summaryRef(), "Combines two permitted ECS reads"
 	}
-	c, n := commands.Lookup(strings.Fields(key))
-	return c.Class != commands.Unknown && n == 2 && c.Name == key
+	if err != nil && action == "unknown" {
+		ref = policy.Builtin(condition, 1)
+	}
+	d := policy.Decide(ref, action, condition, reason, err)
+	scope := s.PreviewScope(source)
+	d.Scope = &scope
+	if err != nil {
+		return Read{}, d
+	}
+	return r, d
+}
+
+// Preview decides on an operation without its options, for help.
+func (s Scope) Preview(words []string) (string, policy.Decision) {
+	key := strings.Join(words, " ")
+	err := permitted(words)
+	if err == nil {
+		err = s.Restriction(key)
+	}
+	action, reason := "unknown", "Returns the full response with recognized secrets masked"
+	if KnownAction(key) {
+		action = key
+	}
+	switch key {
+	case IdentityKey:
+		reason = "Returns the verified account only"
+	case SummaryKey:
+		reason = "Permit's own summary of up to 100 services"
+	}
+	return key, policy.Decide(readsRef(), action, ReadsID, reason, err)
+}
+
+// The condition names the check that decided. Explanations show it and never
+// need to match on an error message.
+func (s Scope) compile(args []string) (r Read, action, condition string, err error) {
+	action = "unknown"
+	if s.ValidateLocal() != nil {
+		return r, action, "aws.scope", policy.ScopeError("Missing or invalid AWS scope")
+	}
+	i := OperationIndex(args)
+	if i < 0 {
+		return r, action, "aws.options", policy.Denied("Global option outside policy. Use aws help")
+	}
+	if i+2 > len(args) {
+		return r, action, "aws.syntax", policy.UsageError("Expected a service and operation. Run aws help")
+	}
+	words := args[i:]
+	key := words[0] + " " + words[1]
+	if KnownAction(key) {
+		action = key
+	}
+	if err := permitted(words); err != nil {
+		return r, action, "aws.catalog", err
+	}
+	if err := s.Restriction(key); err != nil {
+		return r, action, "aws.permission", err
+	}
+	if key == SummaryKey {
+		// The summary takes the cluster of the read it starts with.
+		args = slices.Clone(args)
+		args[i+1] = "list-services"
+	}
+	call, err := commands.Parse(args, s.Region)
+	if err != nil {
+		return r, action, "aws.options", err
+	}
+	if err := s.withinCluster(key, call); err != nil {
+		return r, action, "aws.ecs.cluster", err
+	}
+	r.Requested = s.requested(key, call)
+	switch key {
+	case SummaryKey:
+		cluster, err := s.summaryCluster(call)
+		if err != nil {
+			return r, action, "aws.options", err
+		}
+		r.Command = []string{"ecs", "service-status", "--cluster", cluster}
+		r.Requested = []policy.Resource{{Kind: "cluster", Name: cluster}}
+	default:
+		call.Bound(maxItems)
+		r.Command, r.Masks = call.Args(), call.Masks
+	}
+	return r, action, ReadsID, nil
+}
+
+// permitted accepts service operations that only read. The catalog decides
+// what a command does. A command that it does not know counts as a change.
+func permitted(words []string) error {
+	if words[0]+" "+words[1] == SummaryKey {
+		return nil
+	}
+	c, n := commands.Lookup(words)
+	switch {
+	case c.Class != commands.Read:
+		return policy.Denied(refusal(c))
+	case strings.Contains(c.Name, " wait "):
+		return policy.Denied("Permit does not run waiters. Repeat the matching describe command instead")
+	case c.Name == "s3 ls":
+		return policy.Denied("Use aws s3api list-buckets or aws s3api list-objects-v2 instead of aws s3 ls")
+	case n != 2 || c.Label == '-':
+		return policy.Denied("aws " + c.Name + " exists only in the AWS CLI. Use the service operations behind it")
+	}
+	return nil
 }
 
 // refusal says what a command would do and what an agent can do instead.
-func (s Scope) refusal(words []string) string {
-	c, _ := commands.Lookup(words)
+func refusal(c commands.Command) string {
 	if c.Class == commands.Unknown {
 		return "Permit does not know this command, so it counts as a change. Check the spelling with aws help"
 	}
 	text := "aws " + c.Name + " " + c.Class.Meaning() + ". "
 	switch c.Class {
-	case commands.Read:
-		if s.PresetName() == AllReads {
-			return text + "The operator's limits exclude it. Ask them to run it"
-		}
-		return text + "It is outside this session's reads. The operator can allow every read with the aws-reads preset"
 	case commands.Data:
 		return text + "Ask the operator to run it and share what you need"
 	case commands.Credential:
@@ -48,29 +169,22 @@ func (s Scope) refusal(words []string) string {
 	return text + "This session is read-only. Describe the change to the operator"
 }
 
-// Permit accepts supported global options before or after a read. Normalize
-// --name=value only in option positions. Never split the contents of a value.
-func splitOption(arg string) (string, string, bool) {
-	return strings.Cut(strings.TrimPrefix(arg, "--"), "=")
-}
-
-func acceptsOption(specs []policy.Option, name string) bool {
-	switch name {
-	case "region", "output", "no-cli-pager":
+// Only names from the command catalog can enter history. Never use
+// caller-supplied strings as action labels, even if they look like AWS names.
+func KnownAction(key string) bool {
+	if key == SummaryKey {
 		return true
 	}
-	for _, spec := range specs {
-		if name == spec.Name {
-			return true
-		}
-	}
-	return false
+	c, n := commands.Lookup(strings.Fields(key))
+	return c.Class != commands.Unknown && n == 2 && c.Name == key
 }
 
+// OperationIndex skips the global options that may precede the service. It
+// returns -1 for any other option.
 func OperationIndex(args []string) int {
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "--") {
-		key, _, inline := splitOption(args[i])
+		key, _, inline := strings.Cut(args[i][2:], "=")
 		switch key {
 		case "no-cli-pager":
 		case "region", "output":
@@ -85,120 +199,65 @@ func OperationIndex(args []string) int {
 	return i
 }
 
-func (s Scope) Command(args []string) ([]string, error) {
-	cmd, _, err := s.Evaluate(args)
-	return cmd, err
+// Reads of the account itself. They name no cluster and stay available when
+// the operator limits ECS to one.
+var accountWide = []string{"ecs list-clusters", "ecs describe-task-definition", "ecs list-task-definition-families",
+	"ecs list-task-definitions", "ecs describe-capacity-providers"}
+
+var clusterOptions = []string{"cluster", "clusters", "cluster-arn"}
+
+func takesCluster(key string) bool {
+	c, _ := commands.Lookup(strings.Fields(key))
+	return slices.ContainsFunc(c.Options, func(o commands.Option) bool { return slices.Contains(clusterOptions, o.Name) })
 }
 
-// Keep the deciding rule with the actual check. Explanations use the same
-// evaluation as dispatch and never need to match on an error message.
-func (s Scope) Evaluate(args []string) ([]string, string, error) {
-	if s.ValidateLocal() != nil {
-		return nil, "aws.scope", policy.ScopeError("Missing or invalid AWS scope")
+// withinCluster holds ECS reads to the one cluster of a limited scope. The
+// caller has to name it, because some reads cover every cluster otherwise.
+func (s Scope) withinCluster(key string, call commands.Call) error {
+	if s.Cluster == "*" || !strings.HasPrefix(key, "ecs ") {
+		return nil
 	}
-	if len(args) > 32 {
-		return nil, "aws.arguments", policy.Denied("Request exceeds the option limit")
-	}
-	i := OperationIndex(args)
-	if i < 0 {
-		return nil, "aws.options", policy.Denied("Global option outside policy. Use aws help")
-	}
-	if i+2 > len(args) {
-		return nil, "aws.syntax", policy.UsageError("Expected a service and operation. Run aws help")
-	}
-	key := args[i] + " " + args[i+1]
-	op, ok := Lookup(key)
-	if !ok {
-		return nil, "aws.catalog", policy.Denied(s.refusal(args[i:]))
-	}
-	specs := op.Options
-	if s.Cluster == "" && op.NeedsCluster() {
-		return nil, "aws.ecs.cluster", policy.ScopeError("ECS cluster reads are disabled for this checkout")
-	}
-	if err := s.Restriction(op); err != nil {
-		return nil, "aws.permission", err
-	}
-	opts := make(map[string][]string)
-	rest := slices.Concat(args[i+2:], args[:i])
-	for len(rest) > 0 {
-		if !strings.HasPrefix(rest[0], "--") {
-			return nil, "aws.syntax", policy.UsageError("Unexpected value. Run aws " + key + " help")
-		}
-		k, v, inline := splitOption(rest[0])
-		rest = rest[1:]
-		if !acceptsOption(specs, k) {
-			return nil, "aws.options", policy.Denied("Option outside policy. Run aws " + key + " help")
-		}
-		if opts[k] != nil {
-			return nil, "aws.syntax", policy.UsageError("Specify --" + k + " only once")
-		}
-		if k == "no-cli-pager" {
-			if inline {
-				return nil, "aws.syntax", policy.UsageError("--no-cli-pager takes no value")
-			}
-			opts[k] = []string{"yes"}
-			continue
-		}
-		if !inline && len(rest) > 0 && !strings.HasPrefix(rest[0], "--") {
-			v, rest = rest[0], rest[1:]
-		}
-		if v == "" {
-			return nil, "aws.syntax", policy.UsageError("Missing value for --" + k)
-		}
-		opts[k] = []string{v}
-		if k == "services" && !inline {
-			for len(rest) > 0 && !strings.HasPrefix(rest[0], "--") {
-				opts[k] = append(opts[k], rest[0])
-				rest = rest[1:]
-			}
-			if len(opts[k]) > 10 {
-				return nil, "aws.ecs.services", policy.UsageError("Use up to 10 services per read")
-			}
-		}
-	}
-	if v := opts["region"]; v != nil && v[0] != s.Region {
-		return nil, "aws.region", policy.ScopeError("Region differs from this session")
-	}
-	if v := opts["output"]; v != nil && v[0] != "json" {
-		return nil, "aws.presentation", policy.UsageError("Use JSON output for this read")
-	}
-	cmd := strings.Fields(key)
-	for _, spec := range specs {
-		k, optional := spec.Name, spec.Optional
-		values := opts[k]
-		if values == nil && optional {
-			continue
-		}
-		if values == nil && k == "cluster" && (s.Cluster == "*" || s.Cluster == "default") {
-			// Match the AWS CLI's default cluster. Never redirect a request
-			// to an unrelated pinned cluster.
-			values = []string{"default"}
-		}
-		if values == nil {
-			return nil, "aws.syntax", policy.UsageError("Missing --" + k + ". Run aws " + key + " help")
-		}
-		cmd = append(cmd, "--"+k)
-		for _, raw := range values {
-			v, valid := s.value(k, raw)
-			if !valid {
-				switch {
-				case (k == "cluster" || k == "clusters") && s.Cluster != "*":
-					return nil, "aws.ecs.cluster", policy.ScopeError("ECS cluster outside session scope")
-				case strings.HasPrefix(raw, "arn:"):
-					return nil, "aws.arn", policy.ScopeError("ARN must match the resource, account, region and cluster")
-				case k == "max-items":
-					return nil, "aws.max-items", policy.UsageError("Use --max-items 1 to 1000")
-				default:
-					return nil, "aws.syntax", policy.UsageError("Invalid --" + k + ". Run aws " + key + " help")
+	named := false
+	for _, option := range call.Set() {
+		for _, v := range call.Values(option) {
+			if slices.Contains(clusterOptions, option) {
+				if named = true; s.Cluster == "" || strings.TrimPrefix(v, s.ECSPrefix()+"cluster/") != s.Cluster {
+					return policy.ScopeError("ECS cluster outside session scope")
 				}
+			} else if !s.ownARN(v) {
+				return policy.ScopeError("ARN must match this session's account, region and ECS cluster")
 			}
-			if k == "cluster" {
-				// Bind service, task and container instance ARNs to the
-				// actual cluster, including in an unpinned session.
-				s.Cluster = v
-			}
-			cmd = append(cmd, v)
 		}
 	}
-	return cmd, op.Ref().ID, nil
+	if !named && !slices.Contains(accountWide, key) {
+		return policy.UsageError("This session is limited to one ECS cluster. Add --cluster " + s.Cluster)
+	}
+	return nil
+}
+
+// ownARN accepts plain names, which AWS resolves inside the named cluster.
+func (s Scope) ownARN(v string) bool {
+	if !strings.Contains(v, "arn:") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(v, s.ECSPrefix())
+	kind, name, _ := strings.Cut(rest, "/")
+	if !ok || strings.Contains(rest, "arn:") {
+		return false
+	}
+	return kind == "task-definition" || strings.HasPrefix(name, s.Cluster+"/")
+}
+
+func (s Scope) summaryCluster(call commands.Call) (string, error) {
+	cluster := "default"
+	for _, option := range call.Set() {
+		if option != "cluster" {
+			return "", policy.UsageError("aws ecs service-status takes only --cluster")
+		}
+		cluster = strings.TrimPrefix(call.Values(option)[0], s.ECSPrefix()+"cluster/")
+	}
+	if !SimpleID.MatchString(cluster) {
+		return "", policy.UsageError("Invalid --cluster. Use its name or its ARN in this account and region")
+	}
+	return cluster, nil
 }

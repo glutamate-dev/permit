@@ -197,7 +197,7 @@ func (c *Console) draw(screen tcell.Screen) {
 			v.line(12, v.muted, "Project limits apply within your approval")
 		} else {
 			v.line(11, v.muted, "ECS  blank = all · name = pin · - = list only")
-			v.line(12, v.muted, "Ctrl-R preset · "+c.proposed().PresetName())
+			v.line(12, v.muted, "Agents may run every read · secrets masked")
 		}
 		if v.h >= 19 {
 			v.line(13, v.muted, "Ctrl-L adds CLI profiles · Ctrl-U clears")
@@ -266,27 +266,27 @@ func (c *Console) draw(screen tcell.Screen) {
 			v.menu(5, step, width, c.pos, keys)
 			if v.w >= 78 {
 				left := width + 5
-				op := c.catalog[key]
-				fields := op.Fields
-				v.put(left, 5, v.w-left-2, v.accent, op.IAM)
-				v.put(left, 7, v.w-left-2, v.muted, "RETURNED FIELDS")
-				for i, f := range fields {
+				v.put(left, 5, v.w-left-2, v.accent, key)
+				v.put(left, 7, v.w-left-2, v.muted, "OPTIONS")
+				options := readOptions(key)
+				for i, name := range options {
 					if i >= step-3 {
 						break
 					}
-					if i == step-4 && len(fields) > step-3 {
-						f = fmt.Sprintf("+ %d more", len(fields)-i)
+					if i == step-4 && len(options) > step-3 {
+						name = fmt.Sprintf("+ %d more", len(options)-i)
 					}
-					v.put(left, 8+i, v.w-left-2, v.normal, runewidth.TruncateLeft(f, v.w-left-2, "…"))
+					v.put(left, 8+i, v.w-left-2, v.normal, name)
 				}
 			}
-			v.line(v.h-5, v.accent, "aws "+aws.Syntax(key, c.catalog[key]))
+			v.line(v.h-5, v.accent, c.example(key))
 			if c.mode == "" && c.notice == "" {
-				hint := "Filtered JSON · first page by default"
-				if c.catalog[key].HasOption("max-items") {
-					hint += " · --max-items 1–1000"
-				} else if key == aws.SummaryKey || key == "ecs list-services" {
-					hint = "Filtered JSON · up to 100 services"
+				hint := "Full response · recognized secrets masked"
+				switch key {
+				case aws.SummaryKey:
+					hint = "Summary · up to 100 services"
+				case aws.IdentityKey:
+					hint = "Verified account only"
 				}
 				v.line(v.h-4, v.muted, hint)
 			}

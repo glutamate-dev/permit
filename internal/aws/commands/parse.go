@@ -22,6 +22,27 @@ type Call struct {
 // with its own paging.
 var manualPaging = regexp.MustCompile(`^(exclusive-start-|start-record-|max|limit$|position$|number-of-lines$|resources-per-page$)|(marker|token)$`)
 
+// Set lists the options in the order given.
+func (c Call) Set() []string { return c.set }
+
+// Values returns what the caller passed for one option.
+func (c Call) Values(name string) []string {
+	for i, arg := range c.args {
+		if value, ok := strings.CutPrefix(arg, "--"+name+"="); ok {
+			return []string{value}
+		}
+		if arg == "--"+name {
+			// Parse never lets a value of a list start with a dash.
+			end := i + 1
+			for end < len(c.args) && !strings.HasPrefix(c.args[end], "-") {
+				end++
+			}
+			return c.args[i+1 : end]
+		}
+	}
+	return nil
+}
+
 // Bound limits a read that the CLI would otherwise follow to its last page.
 func (c *Call) Bound(items int) {
 	for _, name := range c.set {
@@ -150,7 +171,7 @@ func (c *Call) positional(args []string, seen *[]string) ([]string, error) {
 }
 
 // global consumes an option that belongs to the CLI rather than the command.
-// Output formatting happens on the client, so its options never arrive here.
+// Any other output format is up to the client, which asks for JSON here.
 func global(args []string, region string) ([]string, error) {
 	name, value, inline := strings.Cut(strings.TrimPrefix(args[0], "--"), "=")
 	switch {
@@ -164,6 +185,15 @@ func global(args []string, region string) ([]string, error) {
 		}
 		if value != region || region == "" {
 			return nil, policy.ScopeError("Permit uses the approved region " + region + ". Only the operator can change it")
+		}
+		return rest, nil
+	case name == "output":
+		rest := args[1:]
+		if !inline && len(rest) > 0 {
+			value, rest = rest[0], rest[1:]
+		}
+		if value != "json" {
+			return nil, policy.UsageError("Use JSON output for this read")
 		}
 		return rest, nil
 	case slices.Contains(hostOptions, name):

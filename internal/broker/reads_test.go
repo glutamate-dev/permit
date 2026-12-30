@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/cli/proxy"
 	"github.com/glutamate-dev/permit/internal/policy"
 	"github.com/glutamate-dev/permit/internal/testfixture"
@@ -21,7 +20,7 @@ import (
 func TestAllReadsRoundTrip(t *testing.T) {
 	const secret, argument = "SYNTHETIC-hunter2-Zq81", "synthetic-private-name"
 	s := testfixture.Scope
-	s.Preset, s.Cluster = aws.AllReads, "*"
+	s.Cluster = "*"
 	var calls []string
 	b := AWS{s, func(args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
@@ -48,7 +47,7 @@ func TestAllReadsRoundTrip(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-done; dir.Close() })
 
 	var out bytes.Buffer
-	if err := proxy.Client(path, strings.Fields("lambda get-function-configuration --function-name "+argument), &out); err != nil {
+	if err := proxy.Client(path, strings.Fields("lambda get-function-configuration --function-name demo --qualifier "+argument), &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"DB_PASSWORD", "10737418240", "[masked by Permit]", "_permitMasked"} {
@@ -57,10 +56,10 @@ func TestAllReadsRoundTrip(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := proxy.Client(path, strings.Fields("lambda get-function-configuration --function-name "+argument+" --query MemorySize --output text"), &out); err != nil || out.String() != "10737418240\n" {
+	if err := proxy.Client(path, strings.Fields("lambda get-function-configuration --function-name demo --qualifier "+argument+" --query MemorySize --output text"), &out); err != nil || out.String() != "10737418240\n" {
 		t.Error(out.String(), err)
 	}
-	if err := proxy.Client(path, strings.Fields("rds describe-db-snapshots"), &out); err == nil || !strings.Contains(err.Error(), "AccessDenied") {
+	if err := proxy.Client(path, strings.Fields("rds describe-db-snapshots --db-snapshot-identifier "+argument), &out); err == nil || !strings.Contains(err.Error(), "AccessDenied") {
 		t.Error(err)
 	}
 	before := len(calls)
@@ -83,6 +82,10 @@ func TestAllReadsRoundTrip(t *testing.T) {
 		}
 		data, err := os.ReadFile(name)
 		files++
+		// The function's name is reviewed evidence. Nothing else is.
+		if !bytes.Contains(data, []byte(`{"kind":"function-name","name":"demo"}`)) || !bytes.Contains(data, []byte(`{"kind":"FunctionName","name":"demo"}`)) {
+			t.Error("missing names in", name)
+		}
 		if bytes.Contains(data, []byte(secret)) || bytes.Contains(data, []byte(argument)) || !bytes.Contains(data, []byte("lambda get-function-configuration")) {
 			t.Error("unexpected history in", name)
 		}

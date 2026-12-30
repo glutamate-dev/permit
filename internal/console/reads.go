@@ -7,47 +7,56 @@ import (
 	"strings"
 
 	"github.com/glutamate-dev/permit/internal/audit"
+	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/broker"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
 func (c *Console) reads() []string {
-	var keys []string
 	terms := strings.Fields(strings.ToLower(c.filter))
-next:
-	for key := range c.catalog {
-		for _, term := range terms {
-			if !strings.Contains(key, term) {
-				continue next
-			}
-		}
-		keys = append(keys, key)
+	if len(terms) == 0 {
+		return c.catalog
 	}
-	slices.Sort(keys)
+	var keys []string
+	for _, key := range c.catalog {
+		if !slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(key, term) }) {
+			keys = append(keys, key)
+		}
+	}
 	return keys
 }
 
-func (c *Console) example(key string) string {
-	op := c.catalog[key]
-	parts := []string{"aws", key}
-	for _, option := range op.Options {
-		spec := option.Name
-		if option.Optional && spec != "cluster" {
-			continue
-		}
-		value := ""
-		if spec == "cluster" || spec == "clusters" {
-			value = c.Scope.Cluster
-			if value == "*" {
-				value = "default"
-			}
-		}
-		parts = append(parts, "--"+spec, value)
-		if value == "" {
-			break
+// readOptions splits the syntax of a read into its options. Those that the
+// caller may leave out keep their brackets.
+func readOptions(key string) []string {
+	var options []string
+	for _, field := range strings.Fields(aws.Syntax(key))[2:] {
+		if strings.HasPrefix(strings.TrimPrefix(field, "["), "--") || len(options) == 0 {
+			options = append(options, field)
+		} else {
+			options[len(options)-1] += " " + field
 		}
 	}
-	return strings.Join(parts, " ")
+	return options
+}
+
+// example starts the command line with what the read needs. It ends at the
+// first value that the operator has to fill in.
+func (c *Console) example(key string) string {
+	line := "aws " + key
+	for _, option := range readOptions(key) {
+		name, value, _ := strings.Cut(strings.Trim(option, "[]"), " ")
+		switch {
+		case (name == "--cluster" || name == "--clusters") && c.Scope.Cluster != "*":
+			line += " " + name + " " + c.Scope.Cluster
+		case strings.HasPrefix(option, "["):
+		case value == "":
+			line += " " + name
+		default:
+			return line + " " + name + " "
+		}
+	}
+	return line
 }
 
 func (c *Console) read(line string) {

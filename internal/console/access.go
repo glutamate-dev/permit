@@ -175,9 +175,11 @@ func (c *Console) toggleRule(rule settings.RuleSwitch) {
 	}
 	c.reloadScope()
 	c.refreshAccess()
+	// A single read leaves the list once it is no longer excluded.
+	c.scroll = max(0, min(c.scroll, len(c.access.rows[c.access.row].Rules)-1))
 }
 
-// Switching on an excluded AWS rule can also widen the saved scope.
+// Switching on an excluded read can also change the saved scope.
 func (c *Console) reloadScope() {
 	if c.Scope.Profile == "" {
 		return

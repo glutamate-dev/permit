@@ -18,7 +18,8 @@ const Service = `{"services":[{"clusterArn":"cluster/demo","serviceName":"api","
 
 func Read(args ...string) ([]byte, error) {
 	const prefix = "arn:aws:ecs:eu-central-1:000000000000:"
-	switch strings.Join(args, " ") {
+	// Compiled reads join an option with its value and bound the items.
+	switch strings.NewReplacer("--cluster=", "--cluster ", " --max-items=1000", "", " "+prefix+"service/demo/", " ", prefix+"cluster/", "").Replace(strings.Join(args, " ")) {
 	case "sts get-caller-identity":
 		return []byte(`{"Account":"000000000000"}`), nil
 	case "ecs list-clusters":
@@ -50,7 +51,7 @@ func Sessions(t *testing.T, home string) audit.Report {
 	return r
 }
 
-var Scope = aws.Scope{Preset: aws.Metadata, Profile: "test", Account: "000000000000", Region: "eu-central-1", Cluster: "demo"}
+var Scope = aws.Scope{Profile: "test", Account: "000000000000", Region: "eu-central-1", Cluster: "demo"}
 
 func SaveScope(t *testing.T, home string, s aws.Scope) string {
 	t.Helper()

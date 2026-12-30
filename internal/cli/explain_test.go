@@ -26,16 +26,16 @@ func TestExplainAWS(t *testing.T) {
 	t.Setenv("PERMIT_SESSION", "")
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	base := strings.Fields("--preset aws-metadata --account 000000000000 --region eu-central-1 --cluster demo aws")
+	base := strings.Fields("--account 000000000000 --region eu-central-1 --cluster demo aws")
 	for _, tc := range []struct {
 		line, decision, code, rule, hint string
 	}{
-		{"ecs list-services --cluster demo", "allow", "allow", "aws.ecs.list-services", "Catalog"},
-		{"--region=eu-central-1 ecs describe-services --services hidden --cluster=demo --query services[0].hidden --output text", "allow", "allow", "aws.ecs.describe-services", "Catalog"},
-		{"ecs service-status --cluster demo", "allow", "allow", "aws.ecs.service-status", "Catalog"},
+		{"ecs list-services --cluster demo", "allow", "allow", "aws.reads", "Catalog"},
+		{"--region=eu-central-1 ecs describe-services --services hidden --cluster=demo --query services[0].hidden --output text", "allow", "allow", "aws.reads", "Catalog"},
+		{"ecs service-status --cluster demo", "allow", "allow", "aws.ecs.service-status", "Combines"},
 		{"ecs list-services --cluster hidden", "deny", "scope", "aws.ecs.cluster", "outside"},
-		{"ecs describe-services --cluster demo --services " + "arn:aws:ecs:eu-central-1:000000000000:" + "service/hidden/api", "deny", "scope", "aws.arn", "ARN"},
-		{"--region hidden ec2 describe-vpcs", "deny", "scope", "aws.region", "Region"},
+		{"ecs describe-services --cluster demo --services " + "arn:aws:ecs:eu-central-1:000000000000:" + "service/hidden/api", "deny", "scope", "aws.ecs.cluster", "ARN"},
+		{"--region hidden ec2 describe-vpcs", "deny", "scope", "aws.options", "region"},
 		{"ecs update-service --service hidden", "deny", "policy", "aws.catalog", "changes a lasting setting"},
 		{"secretsmanager get-secret-value --secret-id hidden", "deny", "policy", "aws.catalog", "grants access"},
 		{"logs filter-log-events --log-group-name hidden", "deny", "policy", "aws.catalog", "stored content"},
@@ -43,12 +43,12 @@ func TestExplainAWS(t *testing.T) {
 		{"iam attach-role-policy --role-name hidden", "deny", "policy", "aws.catalog", "who has access"},
 		{"ecs hidden", "deny", "policy", "aws.catalog", "counts as a change"},
 		{"hidden hidden", "deny", "policy", "aws.catalog", "counts as a change"},
-		{"ec2 describe-vpcs --endpoint-url=https://hidden", "deny", "policy", "aws.options", "Option"},
+		{"ec2 describe-vpcs --endpoint-url=https://hidden", "deny", "scope", "aws.options", "operator"},
 		{"--profile hidden ec2 describe-vpcs", "deny", "policy", "aws.options", "Global"},
-		{"ecs describe-services --cluster demo", "invalid", "usage", "aws.syntax", "--services"},
-		{"ecs describe-services --cluster demo --services a b c d e f g h i j hidden", "invalid", "usage", "aws.ecs.services", "10"},
-		{"ecs list-services --cluster demo --cluster hidden", "invalid", "usage", "aws.syntax", "only once"},
-		{"ecs list-clusters --max-items=1001", "invalid", "usage", "aws.max-items", "1000"},
+		{"ecs describe-services --cluster demo", "invalid", "usage", "aws.options", "--services"},
+		{"ecs list-services", "invalid", "usage", "aws.ecs.cluster", "--cluster demo"},
+		{"ecs describe-daemon --daemon-arn hidden", "deny", "scope", "aws.permission", "one ECS cluster"},
+		{"ecs list-services --cluster demo --cluster hidden", "invalid", "usage", "aws.options", "twice"},
 		{"ec2 describe-vpcs --query hidden[", "invalid", "usage", "aws.presentation", "JMESPath"},
 		{"ec2 describe-vpcs --output hidden", "invalid", "usage", "aws.presentation", "--output"},
 	} {
@@ -114,10 +114,10 @@ func TestExplainScope(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ line, code, want string }{
-		{"aws ecs list-services", "allow", "default ECS cluster"},
+		{"aws ecs list-services", "allow", "secrets are masked"},
 		{"--cluster - aws ecs list-services --cluster demo", "scope", "listing only"},
-		{"--cluster - aws ecs list-clusters", "allow", "clusterArns"},
-		{"--cluster demo aws ecs list-services", "usage", "Missing --cluster"},
+		{"--cluster - aws ecs list-clusters", "allow", "listing only"},
+		{"--cluster demo aws ecs list-services", "usage", "Add --cluster demo"},
 	} {
 		out.Reset()
 		err := Explain(strings.Fields("--account 000000000000 --region eu-central-1 "+tc.line), &out)

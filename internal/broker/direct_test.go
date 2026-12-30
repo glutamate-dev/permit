@@ -101,9 +101,9 @@ func TestRunDirect(t *testing.T) {
 func TestAnswerFollowsAccess(t *testing.T) {
 	home := t.TempDir()
 	s := testfixture.Scope
-	s.Preset, s.Cluster = aws.AllReads, "*"
+	s.Cluster = "*"
 	login := s
-	login.Cluster, login.Preset, login.Deny = "", "", ""
+	login.Cluster, login.Deny = "", ""
 	calls := 0
 	c := &clients{ctx: context.Background(), home: home, aws: map[aws.Scope]AWS{login: {s, func(args ...string) ([]byte, error) {
 		if args[0] != "sts" {

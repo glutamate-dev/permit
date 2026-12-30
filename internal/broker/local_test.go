@@ -37,7 +37,9 @@ test "$AWS_CLI_AUTO_PROMPT" = off
 case "$*" in
  "--profile test --region eu-central-1 --no-cli-pager --no-paginate --output json --color off sts get-caller-identity") echo '{"Account":"000000000000"}';;
  "--profile test --region eu-central-1 --no-cli-pager --output json --color off ecs list-services --cluster demo --page-size 100 --max-items 100") echo '{"serviceArns":[],"nextToken":"hidden"}';;
- "--profile test --region eu-central-1 --no-cli-pager --output json --color off eks list-clusters --max-items 200") echo '{"clusters":["primary"],"NextToken":"hidden"}';;
+ "--profile test --region eu-central-1 --no-cli-pager --output json --color off ecs list-services --cluster=demo --max-items=1000 --page-size 100") echo '{"serviceArns":["demo"],"NextToken":"more"}';;
+ "--profile test --region eu-central-1 --no-cli-pager --no-paginate --output json --color off ecs list-services --cluster=demo --max-results=5") echo '{"serviceArns":["five"]}';;
+ "--profile test --region eu-central-1 --no-cli-pager --output json --color off eks list-clusters --max-items=200") echo '{"clusters":["primary"],"NextToken":"more"}';;
  *) echo "hidden" >&2; exit 1;;
 esac
 `
@@ -49,7 +51,12 @@ esac
 		t.Fatal(err)
 	}
 	b := AWS{testfixture.Scope, awscli.HostCLI(testfixture.Scope, context.Background(), home, path)}
-	out, err := b.Tracked(strings.Fields("ecs list-services --cluster demo"), testfixture.Journal(t, t.TempDir()))
+	for line, want := range map[string]string{"ecs list-services --cluster demo": `"demo"`, "ecs list-services --cluster demo --max-results 5": `"five"`} {
+		if out, err := b.Tracked(strings.Fields(line), testfixture.Journal(t, t.TempDir())); err != nil || !strings.Contains(string(out), want) {
+			t.Fatal(line, string(out), err)
+		}
+	}
+	out, err := b.Tracked(strings.Fields("ecs service-status --cluster demo"), testfixture.Journal(t, t.TempDir()))
 	if err != nil || strings.Contains(string(out), "hidden") || !strings.Contains(string(out), "_permitTruncated") {
 		t.Fatal(string(out), err)
 	}

@@ -17,7 +17,7 @@ type clients struct {
 
 func (c *clients) awsFor(s aws.Scope) (AWS, error) {
 	login := s
-	login.Cluster, login.Preset, login.Deny = "", "", ""
+	login.Cluster, login.Deny = "", ""
 	b, ok := c.aws[login]
 	if !ok {
 		var err error

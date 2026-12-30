@@ -175,8 +175,8 @@ case "$*" in
  "configure list-profiles") printf 'bad profile\naudit\naudit\n';;
  "--profile audit --region eu-central-1 --no-cli-pager --no-paginate --output json --color off sts get-caller-identity")
  echo '{"Account":"123456789012","Arn":"arn:aws:sts::123456789012:assumed-role/ReadOnly/private","UserId":"AROA12345678901234567:private"}';;
- "--profile audit --region eu-central-1 --no-cli-pager --no-paginate --output json --color off eks list-clusters")
- echo '{"clusters":["primary"],"nextToken":"hidden"}';;
+ "--profile audit --region eu-central-1 --no-cli-pager --output json --color off eks list-clusters --max-items=1000")
+ echo '{"clusters":["primary"],"NextToken":"more"}';;
  *) exit 11;;
 esac
 `
@@ -204,7 +204,7 @@ esac
 		}
 		c.finish(r)
 	}
-	press(c, "\x12\x10")
+	press(c, "\x10")
 	complete()
 	if c.page != chooseProfile || !slices.Equal(c.choices, []string{"audit"}) {
 		t.Fatal(c.choices)
@@ -241,7 +241,7 @@ esac
 		t.Fatal(copied, err)
 	}
 	c = first
-	press(c, "/eks clusters\r\r\r")
+	press(c, "/eks list-clusters\r\r\r")
 	complete()
 	screen = render(t, c, 80, 24)
 	if !strings.Contains(screen, "primary") || !strings.Contains(screen, "Partial result") || strings.Contains(screen, "hidden") {
@@ -271,11 +271,30 @@ func TestCommandEditing(t *testing.T) {
 	c.journal.Close(false)
 }
 
-func TestOmissionNotice(t *testing.T) {
+func TestReadExamples(t *testing.T) {
+	c := New("", "", testfixture.Scope, false)
+	for key, want := range map[string]string{
+		"ecs describe-services": "aws ecs describe-services --cluster demo --services ", "ecs describe-clusters": "aws ecs describe-clusters --clusters demo",
+		"ecs service-status": "aws ecs service-status --cluster demo", "iam list-roles": "aws iam list-roles", "dynamodb describe-table": "aws dynamodb describe-table --table-name ",
+	} {
+		if got := c.example(key); got != want {
+			t.Errorf("%q", got)
+		}
+	}
+	if got := readOptions("ecs describe-services"); !slices.Equal(got, []string{"[--cluster VALUE]", "--services VALUE ...", "[--include VALUE ...]"}) {
+		t.Errorf("%q", got)
+	}
+	c.Scope.Cluster = "*"
+	if got := c.example("ecs service-status"); got != "aws ecs service-status" {
+		t.Error(got)
+	}
+}
+
+func TestResponseNotice(t *testing.T) {
 	for data, want := range map[string]string{
-		`{"_permitOmitted":["Vpcs.State"]}`:                         "withheld",
-		`{"_permitTruncated":true}`:                                 "continuation",
-		`{"_permitOmitted":["Vpcs.State"],"_permitTruncated":true}`: "Partial result · values withheld",
+		`{"_permitMasked":["Vpcs.State"]}`:                         "masked",
+		`{"_permitTruncated":true}`:                                "continuation",
+		`{"_permitMasked":["Vpcs.State"],"_permitTruncated":true}`: "Partial result · secrets masked",
 		`{"Vpcs":[]}`: "",
 	} {
 		c := New("", "", testfixture.Scope, false)

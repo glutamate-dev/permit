@@ -41,6 +41,8 @@ func (r Ref) Valid() bool {
 // identities, endpoints, credentials and client arguments have no place here.
 type Scope struct {
 	Source     string `json:"source"`
+	// Preset names the retired selection of reads. Only older approvals and
+	// history contain it.
 	Preset     string `json:"preset,omitempty"`
 	Region     string `json:"region,omitempty"`
 	Cluster    string `json:"ecsCluster,omitempty"`

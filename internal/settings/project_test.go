@@ -11,7 +11,7 @@ import (
 	"github.com/glutamate-dev/permit/internal/aws"
 )
 
-const projectExample = `{"version":1,"preset":"ecs-diagnostics","cluster":"staging","deny":["aws.ecs.list-services"]}`
+const projectExample = `{"version":1,"cluster":"staging","deny":["aws.ecs.list-services"]}`
 
 func writeProject(t *testing.T, dir, data string) {
 	t.Helper()
@@ -24,7 +24,7 @@ func TestProjectInput(t *testing.T) {
 	dir := t.TempDir()
 	writeProject(t, dir, projectExample)
 	p, err := ReadProject(dir)
-	if err != nil || p != (Project{aws.Diagnostics, "staging", "aws.ecs.list-services"}) {
+	if err != nil || p != (Project{"staging", "aws.ecs.list-services"}) {
 		t.Fatal(p, err)
 	}
 	for _, data := range []string{
@@ -32,9 +32,9 @@ func TestProjectInput(t *testing.T) {
 		strings.Replace(projectExample, `"version":1`, `"version":2`, 1),
 		strings.Replace(projectExample, `"version":1`, `"version":1,"version":1`, 1),
 		strings.Replace(projectExample, `"version":1`, `"version":1,"vers\u0069on":1`, 1),
-		strings.Replace(projectExample, `"preset"`, `"Preset"`, 1),
-		strings.Replace(projectExample, "ecs-diagnostics", "", 1),
-		strings.Replace(projectExample, "ecs-diagnostics", "unknown", 1),
+		strings.Replace(projectExample, `"cluster"`, `"Cluster"`, 1),
+		strings.Replace(projectExample, `"version":1`, `"version":1,"Preset":"aws-reads"`, 1),
+		strings.Replace(projectExample, `"version":1`, `"version":1,"preset":""`, 1),
 		strings.Replace(projectExample, `"cluster":"staging",`, "", 1),
 		strings.Replace(projectExample, "staging", "", 1),
 		strings.Replace(projectExample, "staging", "../private", 1),
@@ -57,6 +57,20 @@ func TestProjectInput(t *testing.T) {
 	}
 }
 
+// A file that asked for a narrow preset must never pass as full read access.
+func TestRetiredPresetNeedsAttention(t *testing.T) {
+	dir := t.TempDir()
+	for preset, want := range map[string]error{"aws-reads": nil, "ecs-diagnostics": errPreset, "aws-metadata": errPreset, "unknown": errPreset} {
+		writeProject(t, dir, strings.Replace(projectExample, `"version":1`, `"version":1,"preset":"`+preset+`"`, 1))
+		if p, err := ReadProject(dir); !errors.Is(err, want) || want != nil && p != (Project{}) {
+			t.Error(preset, p, err)
+		}
+	}
+	if hint(errPreset) != errPreset.Error() {
+		t.Error("the session does not learn why access stopped")
+	}
+}
+
 func TestProjectApprovalCeiling(t *testing.T) {
 	home := t.TempDir()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -67,12 +81,12 @@ func TestProjectApprovalCeiling(t *testing.T) {
 	if err := os.Mkdir(sub, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeProject(t, sub, `{"version":1,"preset":"aws-metadata","cluster":"*"}`)
+	writeProject(t, sub, `{"version":1,"cluster":"*"}`)
 	writeProject(t, root, projectExample)
 	if _, err := LaunchScope(home, sub); !errors.Is(err, ErrNoSettings) {
 		t.Fatal(err)
 	}
-	s := aws.Scope{Profile: "test", Account: "123456789012", Region: "us-east-1", RoleID: "AROA12345678901234567", Cluster: "*", Preset: aws.Metadata}
+	s := aws.Scope{Profile: "test", Account: "123456789012", Region: "us-east-1", RoleID: "AROA12345678901234567", Cluster: "*"}
 	if _, err := Checkout(home, root, &s); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +110,6 @@ func TestProjectApprovalCeiling(t *testing.T) {
 	for _, data := range []string{
 		strings.Replace(projectExample, "staging", "*", 1),
 		strings.Replace(projectExample, "staging", "other", 1),
-		strings.Replace(projectExample, aws.Diagnostics, aws.Metadata, 1),
 		strings.Replace(projectExample, `["aws.ecs.list-services"]`, "[]", 1),
 	} {
 		writeProject(t, root, data)
@@ -107,7 +120,7 @@ func TestProjectApprovalCeiling(t *testing.T) {
 			t.Fatal("changed during review", err)
 		}
 	}
-	writeProject(t, root, `{"cluster":"-","version":1,"preset":"ecs-diagnostics","deny":["aws.ecs.list-services","aws.ecs.list-tasks"]}`)
+	writeProject(t, root, `{"cluster":"-","version":1,"deny":["aws.ecs.list-services","aws.ecs.list-tasks"]}`)
 	want := approved
 	want.Cluster = ""
 	want.Deny += ",aws.ecs.list-tasks"

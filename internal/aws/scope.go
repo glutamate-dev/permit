@@ -15,12 +15,12 @@ type Role struct{ ID, Name string }
 
 type Scope struct {
 	Profile, Account, Region, Cluster string
-	Preset                            string `json:",omitempty"`
 	Deny                              string `json:",omitempty"`
 	RoleID                            string `json:",omitempty"` // Local broker only. Stable across assumed-role sessions.
 }
 
 var (
+	NamePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$`)
 	ProfileName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$`)
 	AccountID   = regexp.MustCompile(`^[0-9]{12}$`)
 	RegionName  = regexp.MustCompile(`^[a-z]+-[a-z]+-[0-9]+$`)

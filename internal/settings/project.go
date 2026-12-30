@@ -17,11 +17,11 @@ import (
 // Project is an untrusted AWS setup suggestion. It cannot supply an identity
 // or be passed to the broker as a grant.
 type Project struct {
-	Preset, Cluster, Deny string
+	Cluster, Deny string
 }
 
 func (p Project) Apply(s aws.Scope) aws.Scope {
-	s.Preset, s.Cluster, s.Deny = p.Preset, p.Cluster, p.Deny
+	s.Cluster, s.Deny = p.Cluster, p.Deny
 	return s
 }
 
@@ -29,7 +29,10 @@ const ProjectFile = ".permit.json"
 const maxProject = 16 << 10
 
 var ErrNoProject = errors.New("missing .permit.json in the selected directory")
-var errProject = errors.New("invalid .permit.json · expected version 1, preset, cluster and optional deny list")
+var errProject = errors.New("invalid .permit.json · expected version 1, cluster and optional deny list")
+
+// A file written for a narrower preset must never pass as full read access.
+var errPreset = errors.New(".permit.json selects a preset that no longer exists. Agents may now run every read. Remove \"preset\", list what to exclude in \"deny\" and run permit setup --project")
 
 // Read only from the selected directory. Never resolve a repository
 // symlink or include untrusted input in errors.
@@ -90,19 +93,22 @@ func parseProject(raw []byte) (Project, error) {
 		}
 	}
 	if t, err := d.Token(); err != nil || t != json.Delim('}') || d.Decode(new(any)) != io.EOF ||
-		version != 1 || preset == "" || cluster == "" {
+		version != 1 || cluster == "" {
 		return Project{}, errProject
+	}
+	if seen["preset"] && preset != "aws-reads" {
+		return Project{}, errPreset
 	}
 	for _, id := range deny {
 		if id == "" || strings.Contains(id, ",") {
 			return Project{}, errProject
 		}
 	}
-	s, err := aws.Selection(preset, cluster, strings.Join(deny, ","))
+	s, err := aws.Selection(cluster, strings.Join(deny, ","))
 	if err != nil {
 		return Project{}, errProject
 	}
-	return Project{Preset: s.Preset, Cluster: s.Cluster, Deny: s.Deny}, nil
+	return Project{Cluster: s.Cluster, Deny: s.Deny}, nil
 }
 
 // A second hard link would leave a writable name outside the path rule.

@@ -30,70 +30,58 @@ func (b AWS) Tracked(args []string, j *audit.Journal) ([]byte, error) {
 // Handle accepts requests in their wire form, including rules and explain.
 func (b AWS) Handle(args []string, j *audit.Journal) ([]byte, error) {
 	login := b.Scope
-	login.Cluster, login.Preset, login.Deny = "", "", ""
+	login.Cluster, login.Deny = "", ""
 	c := &clients{ctx: context.Background(), aws: map[aws.Scope]AWS{login: b}}
 	load := func() access.Grants { return access.Grants{AWS: &b.Scope} }
 	return (binding{ctx: c.ctx, load: load, clients: c}).handle(args, j)
 }
 
-func (b AWS) runApproved(cmd []string) ([]byte, error) {
-	if cmd[0] == "ecs" && cmd[1] == "service-status" {
-		b.Cluster = cmd[3]
-		return b.serviceStatus()
-	}
-	return b.checkedRead(cmd)
-}
-
-// maskedRead returns a catalogued read in full, without recognized secrets.
-func (b AWS) maskedRead(r aws.Read) ([]byte, error) {
+// checked verifies the login before every service call.
+func (b AWS) checked(args ...string) ([]byte, error) {
 	if _, err := b.verifyIdentity(); err != nil {
 		return nil, err
 	}
-	data, err := b.call(r.Command...)
+	return b.call(args...)
+}
+
+// read runs a compiled request. Its answer is all that the caller gets.
+func (b AWS) read(r aws.Read) ([]byte, error) {
+	switch r.Key() {
+	case aws.IdentityKey:
+		if _, err := b.verifyIdentity(); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]string{"Account": b.Account})
+	case aws.SummaryKey:
+		return b.serviceStatus(r.Command[3])
+	}
+	data, err := b.checked(r.Command...)
 	if err != nil {
 		return nil, err
 	}
 	return r.Masked(data)
 }
 
-// cmd must be constructed by the broker after validation.
-func (b AWS) checkedRead(cmd []string) ([]byte, error) {
-	if _, err := b.verifyIdentity(); err != nil {
-		return nil, err
-	}
-	if cmd[0] == "sts" {
-		return json.Marshal(map[string]string{"Account": b.Account})
-	}
-	data, err := b.call(cmd...)
-	if err != nil {
-		return nil, err
-	}
-	op, _ := aws.Lookup(cmd[0] + " " + cmd[1])
-	return op.Project(data)
-}
-
-// Use only validated service names from the pinned cluster. Tasks can change
+// Use only validated service names from the named cluster. Tasks can change
 // between requests, so missing descriptions are explicitly unknown.
-func (b AWS) serviceStatus() ([]byte, error) {
-	data, err := b.checkedRead([]string{"ecs", "list-services", "--cluster", b.Cluster})
+func (b AWS) serviceStatus(cluster string) ([]byte, error) {
+	data, err := b.checked("ecs", "list-services", "--cluster", cluster)
 	if err != nil {
 		return nil, err
-	}
-	var list struct {
-		ARNs      []string `json:"serviceArns"`
-		Truncated bool     `json:"_permitTruncated"`
-		Omitted   []string `json:"_permitOmitted"`
 	}
 	invalid := errors.New("unexpected ECS inventory response")
-	if json.Unmarshal(data, &list) != nil || list.ARNs == nil || len(list.ARNs) > 100 || len(list.Omitted) > 0 {
+	var list struct {
+		ARNs []string `json:"serviceArns"`
+	}
+	var page map[string]json.RawMessage
+	if json.Unmarshal(data, &list) != nil || json.Unmarshal(data, &page) != nil || list.ARNs == nil || len(list.ARNs) > 100 {
 		return nil, invalid
 	}
-	prefix := "arn:aws:ecs:" + b.Region + ":" + b.Account + ":service/"
 	names := make([]string, 0, len(list.ARNs))
 	seen := map[string]bool{}
 	for _, arn := range list.ARNs {
-		id, ok := strings.CutPrefix(arn, prefix)
-		name := strings.TrimPrefix(id, b.Cluster+"/")
+		id, ok := strings.CutPrefix(arn, b.ECSPrefix()+"service/")
+		name := strings.TrimPrefix(id, cluster+"/")
 		if !ok || !aws.SimpleID.MatchString(name) || seen[name] {
 			return nil, invalid
 		}
@@ -110,21 +98,15 @@ func (b AWS) serviceStatus() ([]byte, error) {
 	}
 	result := make([]counts, 0, len(names))
 	missing := []string{}
-	omitted := false
 	for batch := range slices.Chunk(names, 10) {
-		cmd := append([]string{"ecs", "describe-services", "--cluster", b.Cluster, "--services"}, batch...)
-		data, err = b.checkedRead(cmd)
+		data, err := b.checked(append([]string{"ecs", "describe-services", "--cluster", cluster, "--services"}, batch...)...)
 		if err != nil {
 			return nil, err
 		}
-		var page struct {
-			Services []counts
-			Omitted  []string `json:"_permitOmitted"`
-		}
+		var page struct{ Services []counts }
 		if json.Unmarshal(data, &page) != nil {
 			return nil, invalid
 		}
-		omitted = omitted || slices.Contains(page.Omitted, "services.status")
 		byName := map[string]counts{}
 		for _, v := range page.Services {
 			if !slices.Contains(batch, v.Name) || byName[v.Name].Name != "" {
@@ -141,11 +123,7 @@ func (b AWS) serviceStatus() ([]byte, error) {
 			result = append(result, v)
 		}
 	}
-	summary := map[string]any{"cluster": b.Cluster, "services": result, "unknown": missing, "_permitTruncated": list.Truncated}
-	if omitted {
-		summary["_permitOmitted"] = []string{"services.status"}
-	}
-	return json.Marshal(summary)
+	return json.Marshal(map[string]any{"cluster": cluster, "services": result, "unknown": missing, "_permitTruncated": aws.Truncated(page)})
 }
 
 func (b AWS) connection() awscli.Client         { return awscli.Client{Scope: b.Scope, Call: b.call} }

@@ -25,7 +25,6 @@ func LaunchLocal(args []string, audit io.Writer) error {
 	save := flags.Bool("save", false, "save settings for this checkout")
 	show := flags.Bool("show", false, "show local settings")
 	var s aws.Scope
-	flags.StringVar(&s.Preset, "preset", "", "ecs-diagnostics (default), aws-metadata or aws-reads")
 	flags.StringVar(&s.Deny, "deny", "", "comma-separated AWS rule IDs to disable")
 	flags.StringVar(&s.Profile, "profile", "", "trusted named AWS profile")
 	flags.StringVar(&s.Account, "account", "", "expected AWS account")
@@ -68,7 +67,7 @@ func LaunchLocal(args []string, audit io.Writer) error {
 			return err
 		}
 		fmt.Printf("Permit local profile %s · account …%s · region %s · ECS %s · %s\n", s.Profile, s.Account[8:], s.Region, aws.ClusterLabel(s.Cluster), s.PinLabel())
-		fmt.Printf("Preset · %s\n", s.Summary())
+		fmt.Printf("Agents may run · %s\n", s.Summary())
 		if s.Deny != "" {
 			fmt.Printf("Disabled · %s\n", s.Deny)
 		}

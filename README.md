@@ -8,9 +8,8 @@ propose changes, and you approve one exact plan in your own terminal.
 
 **What works today, on macOS**
 
-- [AWS reads](#aws-reads) · 72 metadata reads with selected fields, or
-  [every read](#allow-every-read) with recognized secrets masked. An identity
-  check precedes each live service call.
+- [AWS reads](#what-agents-can-read) · Every AWS command that only reads, with
+  recognized secrets masked. An identity check precedes each live service call.
   [Preview a request offline](#preview-an-aws-request-offline).
 - [`aws` in any shell](#use-permit-for-aws-in-any-shell) · Record your own
   commands, confirm changes before they run and hold agents to their rules.
@@ -58,6 +57,17 @@ Files under `v1` stay untouched and are ignored.
 2. Install this version and run `permit setup` again in each checkout.
 3. Read [what the sandbox no longer blocks](#local-trust-boundary).
 
+**Upgrading from a build with presets.** `ecs-diagnostics`, `aws-metadata` and
+`aws-reads` are gone. Agents may run [every read](#what-agents-can-read).
+
+- **Saved approvals pause and never widen by themselves.** Review the
+  difference with `permit rules --diff`, then save again with `permit setup`.
+- Finish open change reviews and rollbacks with the previous build first.
+- Remove `"preset"` from `.permit.json`. A file that names one of the two
+  narrower presets is refused.
+- `--preset` and `permit policy` no longer exist. To limit agents to fewer
+  services, restrict the IAM role.
+
 ## Choose what agents may do
 
 Run `permit` in a checkout and press `p` for **Permissions**, or use the
@@ -66,7 +76,8 @@ command. Launch with `permit codex`, `permit claude` or `permit sh`.
 ```sh
 permit access                           # show the switches for this checkout
 permit access on changes.ecs            # asks first, or add --yes
-permit access off aws.ecs.list-tasks    # an individual rule
+permit access off aws.iam.list-roles    # any single read
+permit access off aws.reads             # all reads except the identity check
 permit access reset                     # AWS reads only
 ```
 
@@ -82,8 +93,7 @@ permit access reset                     # AWS reads only
 - Switches apply to the directory that holds them or the AWS scope, and to its
   subdirectories up to the repository root.
 - Unreadable switches disable everything.
-- An AWS rule outside `ecs-diagnostics` can be switched on by itself. Permit
-  then saves the broader preset and leaves its other rules off. Rules
+- A read that you switched off is listed until you switch it on again. Reads
   excluded by `.permit.json` stay locked.
 
 Only the host can change switches. Inside a session `permit access` is refused
@@ -92,26 +102,29 @@ and the files are blocked. Explicit one-off scopes such as
 
 ## Review permissions
 
-You can inspect a built-in preset without a checkout, login or provider calls.
+Three rules cover AWS. You can inspect them without a checkout, login or
+provider calls.
 
 ```sh
-permit rules --preset ecs-diagnostics --cluster staging
-permit rules --preset aws-metadata --deny aws.iam.list-roles --json
-permit rules --preset aws-reads
+permit rules --cluster staging
+permit rules --cluster '*' --deny aws.iam.list-roles --json
 ```
 
-The default **`ecs-diagnostics`** includes identity, cluster, service, task,
-task definition and container instance reads for ECS diagnosis. The broader
-**`aws-metadata`** adds account-wide and global inventory. The widest,
-**`aws-reads`**, [allows every read](#allow-every-read). Use Ctrl-R in
-setup to switch presets. A cluster pin limits cluster-specific ECS operations.
-Account-level operations such as listing clusters remain separate.
+| Rule | Allows |
+| --- | --- |
+| `aws.reads` | [Every command that only reads](#what-agents-can-read), with secrets masked |
+| `aws.sts.get-caller-identity` | The verified account only, since the full answer can name a person |
+| `aws.ecs.service-status` | Permit's own summary of an ECS cluster |
 
-Use `--deny` with comma-separated rule IDs on an explicit AWS selection.
-Exclusions win, even for the steps of `aws ecs service-status`. Disabling
-either `aws.ecs.list-services` or `aws.ecs.describe-services` removes that
-summary too. Disabling the public STS read leaves the host identity check in
-place. Unknown presets, duplicate exclusions and unknown IDs are refused.
+Two limits narrow them.
+
+- **`--deny`** takes comma-separated rule IDs or single reads, such as
+  `aws.rds.describe-db-snapshots`. Exclusions win, even for the steps of
+  `aws ecs service-status`. Another command may return the same data.
+- **`--cluster NAME`** holds ECS commands to one cluster. The caller has to name
+  it. Permit refuses ECS commands that it cannot hold to a cluster, such as
+  `describe-gateway`. Account-level ones, such as listing clusters and task
+  definitions, stay available. Other services can still mention other clusters.
 
 ```sh
 permit rules
@@ -135,15 +148,14 @@ old plan for approval and recovery.
 ### Share an AWS setup draft
 
 Commit a `.permit.json` in the repository root to give teammates the same
-AWS read rules. For example, this project allows staging diagnostics while
-disabling the task listing operation.
+AWS read rules. For example, this project limits ECS to the staging cluster
+and excludes the list of IAM roles.
 
 ```json
 {
   "version": 1,
-  "preset": "ecs-diagnostics",
   "cluster": "staging",
-  "deny": ["aws.ecs.list-tasks"]
+  "deny": ["aws.iam.list-roles"]
 }
 ```
 
@@ -165,9 +177,9 @@ access for this directory. The file alone grants nothing.
 | Change after approval | Next checkout launch |
 | --- | --- |
 | Whitespace, key order or reordered exclusions | Continue without a prompt |
-| Narrower preset, narrower cluster limit or additional exclusions | Use the tighter rules automatically |
+| Narrower cluster limit or additional exclusions | Use the tighter rules automatically |
 | Return to any selection within the approved maximum | Continue without a prompt |
-| Broader preset, different pinned cluster or removal of an approved exclusion | Pause for host review |
+| Different or wider cluster limit, or removal of an approved exclusion | Pause for host review |
 | Missing, invalid or linked file | Stop until repaired |
 
 Use `permit rules --project --diff` to compare the file with the approved
@@ -177,8 +189,8 @@ a tighter file to make its restrictions permanent across branch switches.
 Use `permit rules --diff` to review installed rule upgrades. Open sessions
 follow changes to the file and the approval at their next request.
 
-Version 1 requires `preset` (`ecs-diagnostics`, `aws-metadata` or `aws-reads`) and
-`cluster` (one name, `"*"` for all or `"-"` for listing only). The optional
+Version 1 requires `cluster` (one name, `"*"` for all or `"-"` for listing
+only). The optional
 `deny` array takes individual AWS rule IDs. Use one regular file of at most
 16 KiB. Duplicate keys, unknown fields, credentials, profile selectors,
 commands and includes are rejected. Keep secrets out of the file.
@@ -216,7 +228,7 @@ Use `permit setup` to configure the AWS scope without launching.
 Without a [project file](#share-an-aws-setup-draft), you can **reuse a
 standalone scope with one approval**.
 Use ↑/↓ to review saved scopes. Check the directory, profile, account,
-region, ECS limit, preset and role ID. Press `r` to read the rules and
+region, ECS limit and role ID. Press `r` to read the rules and
 exclusions, then Esc to return. Press `y` to verify with STS. For a pinned
 role, a match saves a copy for this directory. An account-only
 scope requires a second confirmation of the identity and pins the role if
@@ -229,15 +241,10 @@ do not update or revoke the others. No checkout receives access automatically.
 
 ### Configure a new scope
 
-1. Review the intended permissions with your AWS administrator. Run
-   `permit policy --region eu-central-1` to print a JSON **allow policy
-   template**. Supply the same `--preset`, `--cluster` and `--deny` options
-   as your intended scope. This offline command defaults to ECS diagnostics
-   and never opens a saved checkout. The template uses `Resource: "*"`,
-   restricts regional actions by requested region and groups global actions
-   separately when selected. Remove unnecessary actions. The template cannot
-   revoke other grants or impose Permit's field projection, ECS pin or result limits.
-   Some underlying APIs return sensitive data to the host before filtering.
+1. Choose an IAM role that can only read, together with your AWS administrator.
+   AWS's managed `ViewOnlyAccess` policy covers lists and basic settings.
+   `ReadOnlyAccess` also reads stored data, which Permit refuses to pass on.
+   **The role decides what a request can reach.** Permit's limits come on top.
 2. Install AWS CLI v2 at `/opt/homebrew/bin/aws` or `/usr/local/bin/aws`.
    Sign in to a trusted named profile outside Permit. Independently confirm
    the intended 12-digit account and role.
@@ -247,7 +254,7 @@ do not update or revoke the others. No checkout receives access automatically.
    enter any missing values and choose an optional ECS cluster. Leave
    the cluster empty for **any cluster in the selected region**. Enter a
    name to pin cluster-specific calls, or `-` for listing only. Existing
-   listing-only settings reopen as `-`. Use Ctrl-R to switch presets.
+   listing-only settings reopen as `-`.
    This setting does not restrict other services or account-level ECS reads.
 4. Review the scope, press `y` to check STS, then review the returned identity
    and press `y` to save. For an assumed role, Permit pins its unique role ID
@@ -295,16 +302,15 @@ listing only.
 
 ```sh
 permit local --save --profile diagnostics --account 123456789012 --region eu-central-1 \
-  --cluster staging --preset ecs-diagnostics --deny aws.ecs.describe-tasks
+  --cluster staging --deny aws.iam.list-roles
 permit local --show
 permit doctor
 ```
 
-### Allow every read
+### What agents can read
 
-The `aws-reads` preset lets an agent run any AWS command that only reads
-settings or status, and returns the full response. Choose it with Ctrl-R in
-setup, or run `permit access on aws.reads`.
+An agent can run any AWS command that only reads settings or status, and gets
+the full response with recognized secrets masked.
 
 Permit carries a list of every AWS CLI command and what it does. A command is
 a read only if AWS's published access level and its name both say so, or if a
@@ -332,13 +338,9 @@ a read only if AWS's published access level and its name both say so, or if a
   with `--starting-token` when `_permitTruncated` is set.
 - Waiters and `aws s3 ls` are refused. Repeat the describe command, or use
   `aws s3api list-objects-v2`.
-- With a pinned ECS cluster, `aws ecs` commands keep their own narrower rules.
-  Other services can still mention other clusters.
-- `--deny` accepts any single read, such as `aws.rds.describe-db-snapshots`.
-  Another command may return the same data.
-- History records the command name and outcome, without options or results.
-- The IAM role still decides what a request can reach. `permit policy` has no
-  template for this preset.
+- History records the command and its outcome. For 71 common reads it also keeps
+  the names of the resources, such as a service or function. `permit explain`
+  lists those fields for a command. Other options and results stay out.
 
 ### Preview an AWS request offline
 
@@ -354,7 +356,7 @@ permit explain --json aws ecs describe-services --cluster staging --services api
 To try a hypothetical scope before setup, supply both `--account` and
 `--region` **before** `aws` on the host. An optional `--cluster` there
 limits the scope. Omit it for all clusters or use `-` for listing only.
-You can also supply `--preset` and `--deny` before `aws`.
+You can also supply `--deny` before `aws`.
 Options **after** `aws` belong to the request. This example tests a
 production read against a staging pin.
 
@@ -364,9 +366,9 @@ permit explain --account 123456789012 --region eu-central-1 --cluster staging \
 ```
 
 ```text
-DENY [scope] · ecs list-services · aws.ecs.list-services v1 · built-in
+DENY [scope] · ecs list-services · aws.reads v2 · built-in
 aws.ecs.cluster · ECS cluster outside session scope
-Scope · hypothetical · account …9012 · eu-central-1 · ECS staging · ecs-diagnostics
+Scope · hypothetical · account …9012 · eu-central-1 · ECS staging
 Effective policy 2522932f885866eae956ff09eb5de556870d86fa624cd57637fb3afb4f3228b0
 Next · check_rules
 Offline preview · no provider calls · live checks still required
@@ -378,13 +380,12 @@ A compiled request also identifies the relevant scope and `policyDigest`.
 
 | Decision | Code | Exit | Next step |
 | --- | --- | --- | --- |
-| `allow` | `allow` | 0 | Review the possible AWS actions and selected fields. Live checks still apply. |
+| `allow` | `allow` | 0 | Run it. Live checks still apply. |
 | `review` | `review` | 0 | Propose the plan for live checks and separate host approval. |
 | `invalid` | `usage` | 2 | Correct the syntax of the same read. |
 | `deny` | `scope` or `policy` | 3 | Stop this request. Continue unrelated work. |
 
 Permit checks local `--query` and `--output` syntax before the broker rules.
-The field list describes what can reach the client before that formatting.
 A preview makes no provider calls, saves no settings, submits no proposal
 and adds no event to activity history. A missing scope or unavailable
 session stops the preview.
@@ -502,11 +503,11 @@ system prompt. No agent configuration files are edited by Permit.
 | `a` then `h` | Review up to 200 in-memory events, then open saved sessions |
 | `t` / `r` in saved sessions | Toggle individual events or totals / refresh |
 | `r` in the read list or scope review | Inspect effective rules, examples and exclusions |
-| `s` | Edit AWS settings. Ctrl-R switches the preset on the form |
+| `s` | Edit AWS settings |
 | `?` / Esc / `q` | Help, back or quit |
 
-Use a terminal at least 52 columns by 16 rows. Wider terminals show IAM
-actions and returned fields beside the list. Use ← and → to edit, Home and End
+Use a terminal at least 52 columns by 16 rows. Wider terminals show the
+options of a read beside the list. Type `/` to search the more than 8,000 reads. Use ← and → to edit, Home and End
 to jump, and Ctrl-U to clear an input. Esc
 cancels a pending console read. Set `NO_COLOR=1` for monochrome.
 
@@ -525,29 +526,18 @@ executables pointing to Permit. Both agents get its absolute path for shells
 that reset PATH. Exit stops the broker. Ordinary sessions outside Permit are unchanged.
 Respect agent approval prompts. No permissions are auto-approved by Permit.
 
-- `aws help`, `aws ecs help` and `aws ecs describe-services help` show the
-  syntax and fields of the reads that are switched on. The host enforces the
-  current access on every read.
-- The full `aws-metadata` catalog covers 72 operations including ECS, EKS, EC2 networking, load balancers,
-  RDS, CloudFormation, Lambda and S3 bucket inventory. Use one value per
-  option except `ecs describe-services --services`, which accepts 1–10
-  space-separated values. Both `--name value` and `--name=value` work for
-  single values. Matching `--region`, `--no-cli-pager` and JSON output are supported.
-  Writes, credentials, object contents, log events, endpoint overrides and
-  unknown options are denied. See [the AWS definitions](internal/aws) for exact coverage.
+- `aws help` lists the services, `aws ecs help` the reads of one service and
+  `aws ecs describe-services help` the options. The host enforces the current
+  access on every read.
 - The session proxy applies `--query` (JMESPath) and `--output json|text`
-  locally **after** filtering. Text is intended for simple scalar and
-  tabular selections. Querying an omitted field can return null. The console
-  editor and `permit inspect` return JSON. Use the shell for queries and pipes.
-- Most reads return one API page by default. Where help lists `--max-items`,
-  request 1–1000 paginator items. More pages can cost time and money.
-  `_permitTruncated` flags recognized continuation markers. `_permitOmitted`
-  lists catalog fields where filtering withheld a value, such as an alarm
-  name containing spaces. It never includes the value. Text and query output
-  also warn on stderr. Missing resources or fields never prove absence.
-- `aws ecs list-services` is bounded to 100. The Permit extension
-  `aws ecs service-status --cluster NAME` describes those services in
-  batches of ten and reports missing counts under `unknown`.
+  locally **after** masking. Text is intended for simple scalar and
+  tabular selections. The console editor and `permit inspect` return JSON. Use
+  the shell for queries and pipes.
+- More pages can cost time and money. `_permitTruncated` flags recognized
+  continuation markers and `_permitMasked` lists masked fields. Text and query
+  output also warn on stderr. Missing resources never prove absence.
+- The Permit extension `aws ecs service-status --cluster NAME` describes up to
+  100 services in batches of ten and reports missing counts under `unknown`.
 - To browse the catalog outside a session without calling AWS, run
   `permit aws help`.
 
@@ -562,9 +552,9 @@ aws ecs describe-services --cluster "$cluster" --services "$service" \
   --query 'services[0].[serviceName,runningCount,desiredCount,deployments[0].rolloutState]' --output text
 ```
 
-Without a pin, omitting `--cluster` uses the cluster named `default`.
-Specify any other cluster explicitly, including a non-default pinned cluster.
-Account, region and cluster mismatches stop at the broker.
+Without a cluster limit, AWS uses the cluster named `default` if you omit
+`--cluster`. With a limit, always name the cluster. Permit then also stops ARNs
+from another account, region or cluster.
 
 | Feedback | Exit | Next step |
 | --- | --- | --- |
@@ -657,7 +647,7 @@ in the account and sorts them.
 
 The default is the last 7 days in the checkout's region and `us-east-1`, where
 AWS records IAM changes. The limit is 90 days. The login needs
-`cloudtrail:LookupEvents` in addition to the policy from `permit policy`. The
+`cloudtrail:LookupEvents`. The
 command checks the account first and changes nothing. If a region is cut
 short or fails, the report says what it covers and the command exits with an
 error.
@@ -699,7 +689,7 @@ agent. The host constructs AWS CLI arguments from the allowlist and checks
 STS before each live service call. STS and the service CLI run separately. Trust the installed CLI, profile, credential helpers, history
 settings and stability of the host environment. Host responses can contain
 sensitive fields such as Lambda environment variables and ECS task definitions.
-Only share approved metadata with your agent and model provider.
+Only share data that your agent and model provider may see.
 
 **Every session has the same protection**, whatever is switched on, because
 sandbox rules cannot change after launch. The launcher strips AWS environment
@@ -944,8 +934,7 @@ and each dispatch to the journal before writing. Recording failures stop executi
 Restrict the host login independently. Review `ecs:DescribeServices`, `ecs:UpdateService`, `ecs:DescribeTaskDefinition`
 for revisions and any required `iam:PassRole` on specific roles. See the
 [AWS service permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).
-The `permit policy` template stays read-only. Permit does not grant IAM
-permissions.
+Permit does not grant IAM permissions.
 
 ## Contributing
 

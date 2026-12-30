@@ -20,7 +20,6 @@ const ConsoleUsage = `Permit  ·  Plan, check and audit AWS access
                                Run one filtered read and print JSON
   permit rules [--diff] [--json]  Review effective or changed rules
   permit explain [--json] REQUEST  Preview a decision offline
-  permit policy --region NAME [--preset NAME] [--cluster NAME] [--deny IDS]
                                Print an IAM policy template for review
   permit codex|claude|sh       Launch with whatever access is switched on
   permit local codex|claude|sh [task]
