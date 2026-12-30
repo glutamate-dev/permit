@@ -1,5 +1,5 @@
 // Package settings reads operator-approved state outside the workspace.
-// Permit v1 deliberately does not interpret prototype data.
+// Permit v2 never reads v1 approvals, switches or history.
 package settings
 
 import (
@@ -14,15 +14,10 @@ import (
 
 	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/bounded"
-	"github.com/glutamate-dev/permit/internal/database"
-	"github.com/glutamate-dev/permit/internal/git"
-	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
-var ErrChanged = errors.New("Approved rules changed. Review permit rules --diff and explicitly save the scope or recreate the grant")
-
-type selection interface{ Rules(string) policy.Snapshot }
+var ErrChanged = errors.New("Approved rules changed. Review permit rules --diff and explicitly save the scope again")
 
 type approval struct {
 	Schema        int
@@ -37,7 +32,6 @@ type Review struct {
 	Current  policy.Snapshot
 	Project  bool
 	dir      string
-	digest   string // the saved approval, including its private configuration
 }
 
 func (r Review) Changed() bool {
@@ -53,44 +47,41 @@ func (a approval) digest() string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func encodeApproval(g selection, source string) ([]byte, error) {
-	return encodeSelection(g, source, false)
-}
-
-func encodeSelection(g selection, source string, project bool) ([]byte, error) {
-	raw, err := json.Marshal(g)
+func encodeApproval(s aws.Scope, project bool) ([]byte, error) {
+	raw, err := json.Marshal(s)
 	if err != nil || len(raw) > 65536 {
-		return nil, policy.ErrGrant
+		return nil, policy.ErrApproval
 	}
-	a := approval{Project: project, Schema: policy.Schema, Configuration: raw, Accepted: g.Rules(source)}
+	a := approval{Project: project, Schema: policy.Schema, Configuration: raw, Accepted: s.Rules("checkout")}
 	a.Digest = a.digest()
 	data, err := json.Marshal(a)
 	if err != nil || len(data) >= maxApproval || a.Digest == "" || !a.Accepted.Valid() {
-		return nil, policy.ErrGrant
+		return nil, policy.ErrApproval
 	}
 	return data, nil
 }
 
-// The two revisions may be compared without letting an outdated grant
+// The two revisions may be compared without letting an outdated approval
 // authorize a request. Invalid or unversioned files never reach this path.
-func decodeApproval(raw []byte, target selection, source string) (Review, error) {
+func decodeApproval(raw []byte) (aws.Scope, Review, error) {
 	var a approval
-	if bounded.DecodeJSON(raw, &a) != nil || a.Schema != policy.Schema || a.Project && source != "checkout" ||
-		!a.Accepted.Valid() || a.Accepted.Scope.Source != source || a.Digest == "" || a.Digest != a.digest() ||
-		len(a.Configuration) > 65536 || bounded.DecodeJSON(a.Configuration, target) != nil {
-		return Review{}, policy.ErrGrant
+	var s aws.Scope
+	if bounded.DecodeJSON(raw, &a) != nil || a.Schema != policy.Schema ||
+		!a.Accepted.Valid() || a.Accepted.Scope.Source != "checkout" || a.Digest == "" || a.Digest != a.digest() ||
+		len(a.Configuration) > 65536 || bounded.DecodeJSON(a.Configuration, &s) != nil || s.ValidateLocal() != nil {
+		return aws.Scope{}, Review{}, policy.ErrApproval
 	}
-	return Review{Accepted: a.Accepted, Current: target.Rules(source), Project: a.Project, digest: a.Digest}, nil
+	return s, Review{Accepted: a.Accepted, Current: s.Rules("checkout"), Project: a.Project}, nil
 }
 
 const maxApproval = 256 << 10
 
-// Publish only complete private files. A first-run checkout, named grant
-// or review must never replace another process's concurrent approval.
+// Publish only complete private files. A first-run checkout or a review
+// must never replace another process's concurrent approval.
 func publish(path string, data []byte, createOnly bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "pending-")
 	if err != nil {
-		return policy.ErrGrant
+		return policy.ErrApproval
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(data)
@@ -98,7 +89,7 @@ func publish(path string, data []byte, createOnly bool) error {
 		err = tmp.Sync()
 	}
 	if tmp.Close() != nil || err != nil {
-		return policy.ErrGrant
+		return policy.ErrApproval
 	}
 	if createOnly {
 		return os.Link(tmp.Name(), path)
@@ -114,17 +105,17 @@ func privateData(path string, limit int64) ([]byte, error) {
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > limit {
-		return nil, policy.ErrGrant
+		return nil, policy.ErrApproval
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || int64(len(raw)) > limit {
-		return nil, policy.ErrGrant
+		return nil, policy.ErrApproval
 	}
 	return raw, nil
 }
 
 func Root(home string) string { return filepath.Join(home, "Library", "Application Support", "Permit") }
-func Dir(home string) string  { return filepath.Join(Root(home), "v1") }
+func Dir(home string) string  { return filepath.Join(Root(home), "v2") }
 
 func CheckDir(home string, create bool) error {
 	for _, dir := range []string{Root(home), Dir(home)} {
@@ -149,16 +140,15 @@ func checkoutPath(home, root string) string {
 }
 
 func reviewScope(path string) (aws.Scope, Review, error) {
-	var s aws.Scope
 	raw, err := privateData(path, maxApproval)
 	if errors.Is(err, os.ErrNotExist) {
-		return s, Review{}, ErrNoSettings
+		return aws.Scope{}, Review{}, ErrNoSettings
 	}
 	if err != nil {
-		return s, Review{}, err
+		return aws.Scope{}, Review{}, err
 	}
-	r, err := decodeApproval(raw, &s, "checkout")
-	if err != nil || s.ValidateLocal() != nil {
+	s, r, err := decodeApproval(raw)
+	if err != nil {
 		return aws.Scope{}, Review{}, errors.New("invalid local settings")
 	}
 	return s, r, nil
@@ -193,40 +183,4 @@ func ReviewCheckout(home, cwd string) (aws.Scope, Review, error) {
 		}
 	}
 	return aws.Scope{}, Review{}, ErrNoSettings
-}
-
-// ReviewGrant also works after a rule revision changes. Callers must use
-// LoadGit, LoadKube or LoadDatabase to obtain authority for execution.
-func ReviewGrant(home, kind, name string) (Review, error) {
-	var g namedGrant
-	switch kind {
-	case "kubectl":
-		g = &kube.Grant{}
-	case "git":
-		g = &git.Grant{}
-	case "mysql", "redshift":
-		g = &database.Grant{}
-	default:
-		return Review{}, policy.ErrGrant
-	}
-	return readSelection(home, kind, name, g)
-}
-
-func readSelection(home, kind, name string, g namedGrant) (Review, error) {
-	path, err := GrantFile(home, kind, name)
-	if err != nil {
-		return Review{}, err
-	}
-	data, err := privateData(path, maxApproval)
-	if err != nil {
-		return Review{}, policy.ErrGrant
-	}
-	r, err := decodeApproval(data, g, "grant")
-	if err != nil || !g.Valid() || r.Current.Scope.Grant != name {
-		return Review{}, policy.ErrGrant
-	}
-	if db, ok := g.(*database.Grant); ok && (string(db.Kind()) != kind || !db.Pinned()) {
-		return Review{}, policy.ErrGrant
-	}
-	return r, nil
 }

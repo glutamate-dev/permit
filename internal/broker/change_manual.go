@@ -13,36 +13,18 @@ import (
 	"time"
 
 	"github.com/glutamate-dev/permit/internal/audit"
-	"github.com/glutamate-dev/permit/internal/broker/internal/kubectl"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/session"
-	"github.com/glutamate-dev/permit/internal/settings"
 )
 
 // A fresh terminal operation opens today's credentials and validates them
 // against the saved targets. Missing access never widens the usable scope.
 func recoveryQueue(ctx context.Context, home string, j *audit.Journal, p changes.Plan) *changeQueue {
-	var k *kubectl.Session
-	var b *AWS
-	if want := p.Kube; want != nil {
-		g, err := settings.LoadKube(home, want.Grant)
-		if err == nil && g.Logs == want.Logs && g.Context == want.Context && g.Namespace == want.Namespace && g.Fingerprint == want.Fingerprint && g.Created.Equal(want.Created) {
-			k, _ = kubectl.Open(ctx, home, p.Workspace, g)
-		}
-	}
-	if want := p.ECS; want != nil {
-		if saved, err := settings.LaunchScope(home, p.Workspace); err == nil {
-			reviewed, _ := want.ForChanges(want.Cluster)
-			if got, err := saved.ForChanges(want.Cluster); err == nil && got == reviewed {
-				if aws, err := openAWS(ctx, home, got); err == nil {
-					b = &aws
-				}
-			}
-		}
-	}
 	q := newQueue(j, home, p.Workspace, p.Agent)
-	if q.aim(ctx, k, b) != nil {
-		_ = q.aim(ctx, k, nil)
+	if q.currentECS(p.ECS) {
+		if b, err := openAWS(ctx, home, p.ECS); err == nil {
+			_ = q.aim(ctx, b)
+		}
 	}
 	return q
 }
@@ -118,7 +100,7 @@ func manualRollback(home, id string, in io.Reader, out io.Writer, open recoveryF
 		} else if strings.HasPrefix(result.State, "verify_") || strings.HasPrefix(result.Rollback, "restore_") {
 			fmt.Fprintln(&text, "   WARNING · Previous verification did not pass. Check current workload health before restoring.")
 		}
-		step, err := q.restore(e.guard(i), created)
+		step, err := q.restore(e.guard(i))
 		if err != nil || !step.Executable() {
 			fmt.Fprintln(&text, "   Skip · target changed, already restored, or access could not be verified. Check manually.")
 			continue
@@ -155,7 +137,7 @@ func manualRollback(home, id string, in io.Reader, out io.Writer, open recoveryF
 	if e.confirmedZero, err = p.ConfirmZero(reader, out, review); err != nil {
 		return err
 	}
-	result := q.rollback(ctx, e, created, review)
+	result := q.rollback(ctx, e, review)
 	if q.update(e, -1, result) != nil {
 		return audit.ErrHistory
 	}

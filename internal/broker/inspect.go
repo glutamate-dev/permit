@@ -12,7 +12,6 @@ import (
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/broker/internal/awscli"
-	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
@@ -78,18 +77,4 @@ func VerifyIdentity(ctx context.Context, home string, s aws.Scope) (aws.Role, er
 		return aws.Role{}, err
 	}
 	return b.verifyIdentity()
-}
-
-// SaveGrant runs the same checks as the save command of each provider.
-func SaveGrant(kind, home, cwd, name string, args []string, w io.Writer) error {
-	args = append([]string{"save", name}, args...)
-	switch kind {
-	case "kubectl":
-		return KubeHost(home, cwd, args, w)
-	case "git":
-		return GitHost(home, cwd, args, w)
-	case "mysql", "redshift":
-		return DatabaseHost(database.Kind(kind), home, cwd, args, w)
-	}
-	return policy.ErrGrant
 }

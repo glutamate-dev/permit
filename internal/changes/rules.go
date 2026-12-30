@@ -4,37 +4,28 @@ import (
 	"fmt"
 
 	"github.com/glutamate-dev/permit/internal/aws"
-	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
-func Rules(platforms ...string) []policy.Rule {
-	var rules []policy.Rule
-	for _, platform := range platforms {
-		if strategy, ok := StrategyFor(platform); ok {
-			rules = append(rules, strategy.Rules()...)
-		}
-	}
-	if len(rules) == 0 {
-		return nil
-	}
+func Rules() []policy.Rule {
+	rules := ECS().Rules()
 	return append(rules,
 		policy.Rule{
-			Ref: policy.Builtin("changes.propose", 1), Action: "changes propose",
+			Ref: policy.Builtin("changes.propose", 2), Action: "changes propose",
 			Capability: "changes.propose", Effect: policy.Review,
 			Requires: []string{"live_preconditions", "host_approval"},
 			Limits: []string{
 				fmt.Sprintf("1..%d unique targets in order", MaxSteps),
-				fmt.Sprintf("0..%d replicas or tasks", maxCount),
+				fmt.Sprintf("0..%d tasks", maxCount),
 				fmt.Sprintf("up to %d input bytes", MaxProposalBytes),
 				"confirm zero for each target in either direction",
 			},
 			Example: rules[0].Example, Blocked: rules[0].Blocked,
 		},
 		policy.Rule{
-			Ref: policy.Builtin("changes.scope", 1), Action: "changes scope",
+			Ref: policy.Builtin("changes.scope", 2), Action: "changes scope",
 			Capability: "changes.scope", Effect: policy.Allow,
-			Fields:  []string{"maxTargets", "approvalRequired", "namespace", "ecsCluster"},
+			Fields:  []string{"maxTargets", "approvalRequired", "ecsCluster"},
 			Example: "permit changes scope", Blocked: "permit changes approve ID",
 		},
 		StatusRule(),
@@ -53,33 +44,18 @@ func StatusRule() policy.Rule {
 	}
 }
 
-// SessionRules describes the authority one plan depends on. Its digest is
-// part of the plan and of retained recovery records, independent of any
-// other access the session has.
-func SessionRules(ecs *aws.Scope, k *kube.Grant, source string) policy.Snapshot {
-	scope := policy.Scope{Source: source}
-	var rules []policy.Rule
-	var platforms, excluded []string
-	if ecs != nil {
-		base := ecs.Rules(source)
-		scope = base.Scope
-		excluded = base.Excluded
-		for _, r := range base.Rules {
-			if aws.ChangeRead(r.Action) {
-				rules = append(rules, r)
-			}
-		}
-		if ecs.CanPropose() {
-			platforms = append(platforms, "ecs")
+// planRules describes the authority one plan depends on. Its digest is part
+// of the plan and of retained recovery records, independent of any other
+// access the session has.
+func planRules(ecs aws.Scope) policy.Snapshot {
+	base := ecs.Rules("session")
+	rules := Rules()
+	for _, r := range base.Rules {
+		if aws.ChangeRead(r.Action) {
+			rules = append(rules, r)
 		}
 	}
-	if k != nil {
-		base := k.Rules(source)
-		scope.Namespace, scope.Grant = base.Scope.Namespace, base.Scope.Grant
-		rules = append(rules, base.Rules...)
-		platforms = append(platforms, "kube")
-	}
-	result := policy.Effective(scope, append(rules, Rules(platforms...)...)...)
-	result.Excluded = excluded
+	result := policy.Effective(base.Scope, rules...)
+	result.Excluded = base.Excluded
 	return result
 }

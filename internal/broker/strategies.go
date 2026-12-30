@@ -1,16 +1,13 @@
 package broker
 
 import (
-	"context"
 	"errors"
 	"strconv"
 
 	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/aws/ecs"
 	"github.com/glutamate-dev/permit/internal/broker/internal/awscli"
-	"github.com/glutamate-dev/permit/internal/broker/internal/kubectl"
 	"github.com/glutamate-dev/permit/internal/changes"
-	"github.com/glutamate-dev/permit/internal/kube/deployment"
 )
 
 func (b AWS) ecs() ecs.Target {
@@ -42,16 +39,5 @@ func (b AWS) ecs() ecs.Target {
 			}
 			return b.call(args...)
 		},
-	}
-}
-
-func deploymentTarget(k *kubectl.Session) deployment.Target {
-	return deployment.Target{
-		Namespace: k.Grant.Namespace,
-		Current:   k.Current,
-		Get: func(ctx context.Context, name string) ([]byte, error) {
-			return k.Read(ctx, "/apis/apps/v1/namespaces/"+k.Grant.Namespace+"/deployments/"+name)
-		},
-		Patch: k.Patch,
 	}
 }

@@ -27,10 +27,8 @@ func (p pendingRequest) acceptsOutcome(e Event) bool {
 		return p.action == "changes propose"
 	case e.ChangeID != "":
 		return p.action == "changes status"
-	case e.Git != nil || e.Status == "unchanged":
-		return strings.HasPrefix(p.action, "git push ")
 	case e.Status == "ok":
-		return p.action != "changes propose" && p.action != "changes status" && !strings.HasPrefix(p.action, "git push ")
+		return p.action != "changes propose" && p.action != "changes status"
 	}
 	return true
 }
@@ -132,20 +130,13 @@ func summarize(f *os.File, timeline bool, request, change string) (SessionSummar
 				return ErrHistory
 			}
 			p.open = ""
-		case "requested":
-			if p.action == "git push" && len(e.Resources) == 1 {
-				p.action += " " + e.Resources[0].Name
-			}
-		case "returned":
+		case "requested", "returned":
 		case "outcome":
 			if !p.acceptsOutcome(e) {
 				return ErrHistory
 			}
 			if e.Status == "ok" {
-				if e.Git != nil && e.Git.Commit != "" {
-					s.Writes++
-					p.action += fmt.Sprintf(" · %s · %s", e.Git.Commit[:12], Quantity(e.Git.Commits, "new commit"))
-				} else if !strings.HasPrefix(p.action, "changes ") {
+				if !strings.HasPrefix(p.action, "changes ") {
 					s.Reads++
 				}
 				if e.Partial {
@@ -270,9 +261,6 @@ func (e Event) text() string {
 			if e.ChangeRequest != e.Request {
 				fmt.Fprintf(&out, " · original request %s", e.ChangeRequest)
 			}
-		}
-		if e.Git != nil {
-			fmt.Fprintf(&out, " · %s %s", e.Git.Branch, e.Git.Commit)
 		}
 	}
 	return out.String()

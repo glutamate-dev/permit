@@ -7,10 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/glutamate-dev/permit/internal/aws"
-	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
@@ -72,47 +70,43 @@ func TestCheckoutRuleDriftRequiresNewApproval(t *testing.T) {
 	}
 }
 
-func TestSavedGrantCannotSilentlyAcquireNewRead(t *testing.T) {
+// Reviews hold one pending plan and its decision, never anything else.
+func TestReviewFilesAcceptOnlyTheirOwnNames(t *testing.T) {
 	home := t.TempDir()
-	g := kube.Grant{Name: "work", Created: time.Now().UTC(), Namespace: "store", Context: "test", Logs: true, ConfigFiles: []string{"/private/kubeconfig"}, Fingerprint: strings.Repeat("a", 64)}
-	if err := SaveKube(home, g); err != nil {
+	const id = "cs-abcdefghijklmnop"
+	if ids, err := ReviewIDs(home, "change"); err != nil || len(ids) != 0 {
+		t.Fatal(ids, err)
+	}
+	if err := publishReview(home, "change", id, struct{}{}); err != nil {
 		t.Fatal(err)
 	}
-	path, err := GrantFile(home, "kubectl", g.Name)
-	if err != nil {
-		t.Fatal(err)
+	if err := publishReview(home, "change", id, struct{}{}); err == nil {
+		t.Fatal("replaced a published review")
 	}
-	previousApproval(t, path, func(a *approval) {
-		old := g
-		old.Logs = false
-		a.Accepted = old.Rules("grant")
-	})
-	if _, err = LoadKube(home, g.Name); !errors.Is(err, ErrChanged) {
-		t.Fatal(err)
+	for _, bad := range [][2]string{{"checkout", id}, {"change", "../" + id}, {"change", "work"}, {"", id}} {
+		if _, err := ReviewFile(home, bad[0], bad[1]); err == nil {
+			t.Fatal("accepted", bad)
+		}
 	}
-	view, err := ReviewGrant(home, "kubectl", g.Name)
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"change-work.json", "change-cs-bcdefghijklmnopq", "decision-cs-cdefghijklmnopqr.json"} {
+		if err := os.WriteFile(filepath.Join(Dir(home), name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	diff := policy.Diff(view.Accepted, view.Current)
-	if len(diff) != 1 || diff[0].ID != "kube.logs" || diff[0].Kind != "added" {
-		t.Fatal(diff)
-	}
-	if err = SaveKube(home, g); err == nil {
-		t.Fatal("overwrote a revoked or stale grant")
+	if ids, err := ReviewIDs(home, "change"); err != nil || len(ids) != 1 || ids[0] != id {
+		t.Fatal(ids, err)
 	}
 }
 
 func TestRejectPrototypeOrModifiedApprovals(t *testing.T) {
 	s := aws.Scope{Profile: "test", Region: "us-east-1", Account: "123456789012", Cluster: "demo"}
-	raw, err := encodeApproval(s, "checkout")
+	raw, err := encodeApproval(s, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old, _ := json.Marshal(s)
 	for _, bad := range [][]byte{old, []byte(strings.Replace(string(raw), "test", "changed", 1)), append(raw, '{', '}'), []byte("null")} {
-		var target aws.Scope
-		if _, err := decodeApproval(bad, &target, "checkout"); err == nil {
+		if _, _, err := decodeApproval(bad); err == nil {
 			t.Fatal("invalid envelope accepted")
 		}
 	}

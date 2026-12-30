@@ -31,7 +31,7 @@ func TestAgentShimAndScopedHelp(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, name), []byte("fixture"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd, err := session.Build(name, nil, dir, home, t.TempDir(), session.Options{})
+		cmd, err := session.Build(name, nil, dir, home, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}

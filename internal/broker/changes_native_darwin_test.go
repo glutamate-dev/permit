@@ -43,9 +43,6 @@ func TestNativeChanges(t *testing.T) {
 	t.Setenv("TMPDIR", testfixture.PhysicalDir(t))
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "synthetic")
-	t.Setenv("KUBE_TOKEN", "synthetic")
-	t.Setenv("MYSQL_PWD", "synthetic")
-	k, patches := localChangeKube(t, home, workspace)
 	ecs := new(changeECSFixture)
 	b := ecs.broker(t)
 	if _, err = settings.Checkout(home, workspace, &b.Scope); err != nil {
@@ -58,13 +55,12 @@ func TestNativeChanges(t *testing.T) {
 	if len(switches) != 1 {
 		t.Fatal(switches)
 	}
-	mode := session.Options{Protected: k.Protected}
 	path, err := os.MkdirTemp("/private/tmp", "permit-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(path)
-	if err = mode.LinkClients(path, exe); err != nil {
+	if err = session.LinkClients(path, exe); err != nil {
 		t.Fatal(err)
 	}
 	root, err := os.OpenRoot(path)
@@ -72,12 +68,12 @@ func TestNativeChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	j, err := audit.OpenSession(home, workspace, audit.SessionInfo{Provider: "changes", Effective: audit.Evidence(changeGrants(k, b).Rules("session")), Agent: "sh", Account: "0000", Region: b.Region})
+	j, err := audit.OpenSession(home, workspace, audit.SessionInfo{Provider: "session", Effective: audit.Evidence(changeGrants(b).Rules("session")), Agent: "sh", Account: "0000", Region: b.Region})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	q := newChangeQueue(ctx, j, home, workspace, "sh", k, b)
+	q := newChangeQueue(ctx, j, home, workspace, "sh", b)
 	served, watched := make(chan struct{}), make(chan struct{})
 	go func() { defer close(served); q.handle.serve(ctx, root, io.Discard, j) }()
 	go func() { defer close(watched); q.watch(ctx) }()
@@ -91,7 +87,7 @@ func TestNativeChanges(t *testing.T) {
 	}()
 	run := func(agent, script string, params ...string) string {
 		t.Helper()
-		base, err := session.Build(agent, nil, path, home, workspace, mode)
+		base, err := session.Build(agent, nil, path, home, workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,45 +95,42 @@ func TestNativeChanges(t *testing.T) {
 		cmd := exec.CommandContext(ctx, base.Path, append(args, params...)...)
 		cmd.Env, cmd.Dir = base.Env, workspace
 		out, err := cmd.CombinedOutput()
-		if err != nil || strings.Contains(string(out), "synthetic") || strings.Contains(string(out), "registry.test") {
+		if err != nil || strings.Contains(string(out), "synthetic") {
 			t.Fatal(agent, err, string(out))
 		}
 		return string(out)
 	}
 	var r changes.Receipt
-	out := run("sh", `printf '%s\n' "$1" | permit changes propose`, mixedRelease)
+	out := run("sh", `printf '%s\n' "$1" | permit changes propose`, "ecs worker desired=3 task=worker:7")
 	if json.Unmarshal([]byte(out), &r) != nil || r.State != "pending" || !changes.IDPattern.MatchString(r.ID) {
 		t.Fatal(out)
 	}
-	review, _ := settings.GrantFile(home, "change", r.ID)
-	decision, _ := settings.GrantFile(home, "decision", r.ID)
+	review, _ := settings.ReviewFile(home, "change", r.ID)
+	decision, _ := settings.ReviewFile(home, "decision", r.ID)
 	for _, agent := range []string{"codex", "claude", "sh"} {
 		out = run(agent, `
 test -z "${PERMIT_MODE-}"
-test "$KUBECONFIG" = /dev/null
-test -z "${AWS_SECRET_ACCESS_KEY-}${KUBE_TOKEN-}${MYSQL_PWD-}"
-for file in "$2" "$4" "$5" "$6"; do
+test -z "${AWS_SECRET_ACCESS_KEY-}"
+for file in "$2" "$4" "$5"; do
   if cat "$file" >/dev/null 2>&1; then exit 6; fi
 done
 if (echo denied > "$3") 2>/dev/null; then exit 7; fi
-if (echo denied >> "$6") 2>/dev/null; then exit 14; fi
-permit access on git --yes && exit 15 || test "$?" -eq 3
+if (echo denied >> "$5") 2>/dev/null; then exit 14; fi
+permit access on aws.sqs.list-queues --yes && exit 15 || test "$?" -eq 3
 permit access && exit 16 || test "$?" -eq 3
 permit changes scope
-kubectl scope
 permit changes status "$1"
 permit changes review "$1" && exit 8 || test "$?" -eq 3
 permit changes rollback "$1" && exit 11 || test "$?" -eq 3
 aws ecs update-service --cluster demo --service worker --desired-count 3 && exit 9 || test "$?" -eq 3
-kubectl patch deployment api --type=json --patch='[]' && exit 10 || test "$?" -eq 3
-`, r.ID, review, decision, k.Grant.ConfigFiles[0], j.File.Name(), switches[0])
-		for _, want := range []string{"shop", "demo", "pending"} {
+`, r.ID, review, decision, j.File.Name(), switches[0])
+		for _, want := range []string{"demo", "pending"} {
 			if !strings.Contains(out, want) {
 				t.Fatal(agent, out)
 			}
 		}
 	}
-	if patches.Load() != 0 || len(ecs.writes) > 0 {
+	if len(ecs.writes) > 0 {
 		t.Fatal("unapproved write")
 	}
 	decideForTest(t, q, r.ID, "approve")
@@ -175,8 +168,8 @@ permit changes status "$1"
 	}
 	cancel()
 	<-watched
-	if patches.Load() != 1 || len(ecs.writes) != 1 {
-		t.Fatal(patches.Load(), ecs.writes)
+	if len(ecs.writes) != 1 {
+		t.Fatal(ecs.writes)
 	}
 }
 

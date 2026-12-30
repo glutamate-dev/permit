@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/glutamate-dev/permit/internal/broker"
 	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/policy"
 	"github.com/glutamate-dev/permit/internal/session"
@@ -17,14 +16,13 @@ import (
 )
 
 const accessUsage = `permit access [--json]
-permit access on ID... [--grant NAME] [--cluster NAME] [--yes]
+permit access on ID... [--cluster NAME] [--yes]
 permit access off ID...
 permit access reset
 
 Switch what agents may do in this checkout. Running sessions follow at their
-next request. ID is a capability such as kube.logs, or one rule such as
-aws.ecs.list-tasks or git.push. --yes skips the confirmation for sensitive
-capabilities. Reset leaves only AWS reads on.`
+next request. ID is aws, changes.ecs or one rule such as aws.ecs.list-tasks.
+--yes skips the confirmation for proposals. Reset leaves only AWS reads on.`
 
 // Access is host-only. Inside a session neither the command nor the files
 // behind it are available.
@@ -49,26 +47,22 @@ func hostAccess(home, cwd string, args []string, in io.Reader, w io.Writer, inte
 	}
 	verb, args := args[0], args[1:]
 	var ids []string
-	var choice settings.Choice
+	cluster := ""
 	yes := false
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
 		case arg == "--yes":
 			yes = true
-		case (arg == "--grant" || arg == "--cluster") && i+1 < len(args):
+		case arg == "--cluster" && i+1 < len(args):
 			i++
-			if arg == "--grant" {
-				choice.Grant = args[i]
-			} else {
-				choice.Cluster = args[i]
-			}
+			cluster = args[i]
 		case strings.HasPrefix(arg, "-"):
 			return policy.UsageError(accessUsage)
 		default:
 			ids = append(ids, arg)
 		}
 	}
-	plain := choice == (settings.Choice{}) && !yes
+	plain := cluster == "" && !yes
 	switch {
 	case verb == "--json" && len(args) == 0:
 		return printAccess(home, cwd, w, true)
@@ -84,7 +78,7 @@ func hostAccess(home, cwd string, args []string, in io.Reader, w io.Writer, inte
 		if err := confirmAccess(ids, in, w, yes, interactive); err != nil {
 			return err
 		}
-		if err := settings.SwitchOn(home, cwd, ids, choice); err != nil {
+		if err := settings.SwitchOn(home, cwd, ids, cluster); err != nil {
 			return err
 		}
 	default:
@@ -169,9 +163,6 @@ func printAccess(home, cwd string, w io.Writer, asJSON bool) error {
 		} else if len(off) > 0 {
 			fmt.Fprintf(&out, "     Off · %s\n", strings.Join(off, ", "))
 		}
-	}
-	if risk := broker.CombinedRisk(settings.LoadAccess(home, cwd), ""); risk != "" {
-		fmt.Fprintln(&out, "Warning ·", risk)
 	}
 	fmt.Fprintln(&out, "Change with permit access on|off ID, or open permit and press p.")
 	_, err = io.WriteString(w, out.String())

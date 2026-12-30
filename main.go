@@ -13,7 +13,7 @@ import (
 
 func main() {
 	args := os.Args[1:]
-	if alias := filepath.Base(os.Args[0]); alias == "aws" || alias == "kubectl" || alias == "git" {
+	if alias := filepath.Base(os.Args[0]); alias == "aws" {
 		args = append([]string{alias}, args...)
 	}
 	if err := cli.Run(args); err != nil {

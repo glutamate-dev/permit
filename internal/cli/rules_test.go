@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/audit"
@@ -17,7 +16,6 @@ import (
 	"github.com/glutamate-dev/permit/internal/broker"
 	"github.com/glutamate-dev/permit/internal/cli/proxy"
 	"github.com/glutamate-dev/permit/internal/ipc"
-	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
 	"github.com/glutamate-dev/permit/internal/settings"
 	"github.com/glutamate-dev/permit/internal/testfixture"
@@ -53,7 +51,7 @@ func TestRulesOfflineEffectiveAndDiff(t *testing.T) {
 	home := t.TempDir()
 	cwd := testfixture.SaveScope(t, home, s)
 	out.Reset()
-	if err := hostRules(home, cwd, "", "", true, true, &out); err != nil || !strings.Contains(out.String(), `"changed":false`) {
+	if err := hostRules(home, cwd, true, true, &out); err != nil || !strings.Contains(out.String(), `"changed":false`) {
 		t.Fatal(out.String(), err)
 	}
 	previous := s
@@ -83,8 +81,8 @@ func TestRulesAndChangeExplanationInsideSession(t *testing.T) {
 	t.Setenv("PERMIT_SESSION", dir)
 	s := testfixture.Scope
 	s.RoleID = "AROA12345678901234567"
-	k := kube.Grant{Name: "work", Namespace: "shop", Context: "private", Created: time.Now().UTC(), Fingerprint: strings.Repeat("a", 64), ConfigFiles: []string{"/private/kubeconfig"}}
-	g := access.Grants{AWS: &s, Kubernetes: &k, ChangeKube: true, ChangeECS: "demo"}
+	s.Profile = "private"
+	g := access.Grants{AWS: &s, ChangeECS: "demo"}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +94,7 @@ func TestRulesAndChangeExplanationInsideSession(t *testing.T) {
 		case "rules":
 			data, _ = json.Marshal(g.Rules("session"))
 		case "explain":
-			data, _ = json.Marshal(access.Explain(g.Preview(args[1:], "session")))
+			data, _ = json.Marshal(access.Explain(g.Compile(args[1:], "session")))
 		default:
 			t.Error("live request during preview", args)
 		}
@@ -107,7 +105,7 @@ func TestRulesAndChangeExplanationInsideSession(t *testing.T) {
 	go func() { defer close(done); handler.Serve(ctx, root) }()
 	defer func() { cancel(); <-done }()
 	var out bytes.Buffer
-	if err := Rules(nil, &out); err != nil || !strings.Contains(out.String(), "kube.deployment") || !strings.Contains(out.String(), g.Rules("session").Digest()) || strings.Contains(out.String(), "private") {
+	if err := Rules(nil, &out); err != nil || !strings.Contains(out.String(), "ecs.rolling") || !strings.Contains(out.String(), g.Rules("session").Digest()) || strings.Contains(out.String(), "private") {
 		t.Fatal(err, out.String())
 	}
 	for _, flags := range [][]string{{"--preset", aws.Metadata}, {"--cluster="}, {"--grant="}, {"--diff=false"}} {
@@ -121,15 +119,15 @@ func TestRulesAndChangeExplanationInsideSession(t *testing.T) {
 		t.Fatal("missing decision for an unsupported operation", err, out.String())
 	}
 	out.Reset()
-	if err := ExplainInput([]string{"--json", "changes", "propose"}, strings.NewReader("kube api replicas=0\necs worker restart\n"), &out); err != nil {
+	if err := ExplainInput([]string{"--json", "changes", "propose"}, strings.NewReader("ecs api desired=0\necs worker restart\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	var e access.Explanation
-	if err := json.Unmarshal(out.Bytes(), &e); err != nil || e.Effect != policy.Review || !e.Offline || len(e.Strategies) != 4 || e.Scope.Namespace != "shop" || e.Scope.Cluster != "demo" || strings.Contains(out.String(), "worker") {
+	if err := json.Unmarshal(out.Bytes(), &e); err != nil || e.Effect != policy.Review || !e.Offline || len(e.Strategies) != 2 || e.Scope.Cluster != "demo" || strings.Contains(out.String(), "worker") {
 		t.Fatal(err, out.String())
 	}
 	out.Reset()
-	if err := Explain(strings.Fields("kubectl logs hidden"), &out); policy.Code(err) != "scope" || strings.Contains(out.String(), "hidden") {
+	if err := Explain(strings.Fields("aws ecs list-services --cluster hidden"), &out); policy.Code(err) != "scope" || strings.Contains(out.String(), "hidden") {
 		t.Fatal(out.String(), err)
 	}
 }
@@ -224,7 +222,7 @@ func TestRulesProject(t *testing.T) {
 	if _, ok := snap.Lookup("aws.ecs.service-status"); ok {
 		t.Fatal("disabled dependency ignored")
 	}
-	for _, bad := range []string{"--preset aws-metadata", "--cluster other", "--deny aws.ecs.list-tasks", "--grant x git", "changes"} {
+	for _, bad := range []string{"--preset aws-metadata", "--cluster other", "--deny aws.ecs.list-tasks", "--grant x", "changes"} {
 		if err := Rules(strings.Fields("--project "+bad), io.Discard); policy.Code(err) != "usage" {
 			t.Fatal(bad, err)
 		}
@@ -244,7 +242,7 @@ func TestRulesProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := hostRules(home, root, "", "", false, false, &out); err != nil || !strings.Contains(out.String(), "Disabled · aws.ecs.list-services") || strings.Contains(out.String(), "aws.iam.list-roles") {
+	if err := hostRules(home, root, false, false, &out); err != nil || !strings.Contains(out.String(), "Disabled · aws.ecs.list-services") || strings.Contains(out.String(), "aws.iam.list-roles") {
 		t.Fatal(err, out.String())
 	}
 	out.Reset()

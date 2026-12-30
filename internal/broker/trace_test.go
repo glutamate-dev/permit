@@ -17,7 +17,6 @@ import (
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/policy"
-	"github.com/glutamate-dev/permit/internal/settings"
 )
 
 func TestMixedChangeTrace(t *testing.T) {
@@ -25,9 +24,9 @@ func TestMixedChangeTrace(t *testing.T) {
 	q := f.q
 	original := q.inspect
 	inspections := 0
-	q.inspect = func(s changes.Spec, created time.Time) (changes.Prepared, error) {
+	q.inspect = func(s changes.Spec) (changes.Prepared, error) {
 		inspections++
-		return original(s, created)
+		return original(s)
 	}
 	before, err := q.j.File.Stat()
 	if err != nil {
@@ -55,7 +54,7 @@ func TestMixedChangeTrace(t *testing.T) {
 		t.Fatal(err, receipt)
 	}
 	review := decideForTest(t, q, receipt.ID, "approve")
-	for _, part := range []string{receipt.Request, receipt.Digest, rules.Digest(), "kube.deployment v1", "ecs.restore v1"} {
+	for _, part := range []string{receipt.Request, receipt.Digest, rules.Digest(), "ecs.rolling v1", "ecs.restore v1"} {
 		if !strings.Contains(review, part) {
 			t.Fatal("missing review link", part)
 		}
@@ -92,13 +91,13 @@ func TestMixedChangeTrace(t *testing.T) {
 	if !slices.Equal(states, []string{"pending", "approved", "applied"}) {
 		t.Fatal(states, report.Text())
 	}
-	for _, part := range []string{"confirmed zero on apply for kube queue", "2 -> 0", receipt.Digest} {
+	for _, part := range []string{"confirmed zero on apply for ecs queue", "2 -> 0", receipt.Digest} {
 		if !strings.Contains(report.Text(), part) {
 			t.Fatal("missing recorded detail", part, report.Text())
 		}
 	}
 	data, err := os.ReadFile(q.j.File.Name())
-	if err != nil || bytes.Contains(data, []byte("replicas=")) || bytes.Contains(data, []byte("worker:6")) {
+	if err != nil || bytes.Contains(data, []byte("desired=")) || bytes.Contains(data, []byte("worker:6")) {
 		t.Fatal("raw proposal or version leaked", err)
 	}
 }
@@ -172,7 +171,7 @@ func TestManualRecoveryLinkedToRequest(t *testing.T) {
 			restored = append(restored, c.Target)
 		}
 	}
-	if recovery == r.Digest || !policy.DigestPattern.MatchString(recovery) || !slices.Equal(restored, []string{"ecs worker", "kube api"}) {
+	if recovery == r.Digest || !policy.DigestPattern.MatchString(recovery) || !slices.Equal(restored, []string{"ecs worker", "ecs api"}) {
 		t.Fatal(recovery, restored)
 	}
 	for _, part := range []string{"manual rollback", r.Request, r.Digest, recovery, "rolled_back"} {
@@ -185,14 +184,8 @@ func TestManualRecoveryLinkedToRequest(t *testing.T) {
 func TestRevocationBlocksSessionRulesPreviewAndProposal(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
-	pending := f.request(t, "propose", "kube api restart")
-	path, err := settings.GrantFile(q.home, "kubectl", q.kube.Grant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
+	pending := f.request(t, "propose", "ecs api restart")
+	removeCheckout(t, q.home)
 	raw, err := q.handle([]string{"rules"}, q.j)
 	var rules policy.Snapshot
 	if err != nil || json.Unmarshal(raw, &rules) != nil {
@@ -203,7 +196,7 @@ func TestRevocationBlocksSessionRulesPreviewAndProposal(t *testing.T) {
 	}
 	raw, err = q.handle([]string{"explain", "changes", "propose", mixedChange}, q.j)
 	var preview access.Explanation
-	if err != nil || json.Unmarshal(raw, &preview) != nil || !preview.ValidReply("changes propose") || preview.Condition != "grant.changed" || preview.Effect != policy.Deny {
+	if err != nil || json.Unmarshal(raw, &preview) != nil || !preview.ValidReply("changes propose") || preview.Condition != "access.unavailable" || preview.Effect != policy.Deny {
 		t.Fatal(string(raw), err)
 	}
 	if _, err = q.handle([]string{"changes", "propose", mixedChange}, q.j); !errors.Is(err, policy.ErrDenied) || len(q.entries) != 1 {
@@ -260,7 +253,7 @@ func TestRecoveryRequiresUnbrokenDecisionAndOperationEvidence(t *testing.T) {
 					}
 				case "wrong inspection":
 					if e.Call == 2 {
-						e.Operation = "kube inspect"
+						e.Operation = "ecs restore"
 					}
 				case "missing submission":
 					if e.Status == "submitted" {

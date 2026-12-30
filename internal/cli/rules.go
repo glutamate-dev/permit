@@ -11,37 +11,12 @@ import (
 	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/cli/proxy"
-	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/display"
 	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/policy"
 	"github.com/glutamate-dev/permit/internal/session"
 	"github.com/glutamate-dev/permit/internal/settings"
 )
-
-func loadGrant(home, name, provider string) (access.Grants, error) {
-	var g access.Grants
-	if !policy.GrantName.MatchString(name) {
-		return g, policy.UsageError("Select a host grant with --grant NAME")
-	}
-	switch provider {
-	case "kubectl":
-		k, err := settings.LoadKube(home, name)
-		g.Kubernetes = &k
-		return g, err
-	case "git":
-		grant, err := settings.LoadGit(home, name)
-		g.Git = &grant
-		return g, err
-	case "mysql", "redshift":
-		d, err := settings.LoadDatabase(database.Kind(provider), home, name)
-		if err != nil {
-			return g, err
-		}
-		return g.WithDatabase(&d), nil
-	}
-	return g, policy.UsageError("Expected kubectl, git, mysql or redshift after --grant NAME")
-}
 
 // checkoutAccess loads the saved switches. If AWS is the only thing that is
 // on and its scope is unusable, that error is more helpful than no rules.
@@ -58,7 +33,7 @@ func checkoutAccess(home, cwd string) (access.Grants, error) {
 	return settings.LoadAccess(home, cwd), nil
 }
 
-const rulesUsage = `permit rules [--json] [--diff] [--grant NAME kubectl|mysql|redshift|git]
+const rulesUsage = `permit rules [--json] [--diff]
 permit rules [--json] --project [--diff]
 permit rules [--json] --preset ecs-diagnostics|aws-metadata [--cluster NAME] [--deny IDS]
 
@@ -75,11 +50,10 @@ func Rules(args []string, w io.Writer) error {
 	preset := f.String("preset", "", "")
 	cluster := f.String("cluster", "", "")
 	deny := f.String("deny", "", "")
-	grant := f.String("grant", "", "")
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err = fmt.Fprintln(w, rulesUsage)
 		return err
-	} else if err != nil || f.NArg() > 1 {
+	} else if err != nil || f.NArg() != 0 {
 		return policy.UsageError(rulesUsage)
 	}
 	if dir := ipc.ClientDir(); dir != "" {
@@ -89,7 +63,7 @@ func Rules(args []string, w io.Writer) error {
 				overrides = true
 			}
 		})
-		if f.NArg() != 0 || overrides {
+		if overrides {
 			return policy.Denied("Only active session rules are available")
 		}
 		snap, err := proxy.SessionRules(dir)
@@ -99,7 +73,7 @@ func Rules(args []string, w io.Writer) error {
 		return printRules(w, snap, *asJSON)
 	}
 	if *project {
-		conflict := f.NArg() != 0
+		conflict := false
 		f.Visit(func(opt *flag.Flag) {
 			if opt.Name != "project" && opt.Name != "diff" && opt.Name != "json" {
 				conflict = true
@@ -123,7 +97,7 @@ func Rules(args []string, w io.Writer) error {
 	}
 	if *preset != "" {
 		s, err := aws.Selection(*preset, *cluster, *deny)
-		if *diff || *grant != "" || f.NArg() != 0 || err != nil {
+		if *diff || err != nil {
 			return policy.UsageError(rulesUsage)
 		}
 		return printRules(w, s.Rules("hypothetical"), *asJSON)
@@ -135,36 +109,22 @@ func Rules(args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return hostRules(home, cwd, *grant, f.Arg(0), *diff, *asJSON, w)
+	return hostRules(home, cwd, *diff, *asJSON, w)
 }
 
-func hostRules(home, cwd, grant, provider string, diff, asJSON bool, w io.Writer) error {
-	var review settings.Review
-	var err error
-	switch {
-	case provider == "" && grant == "" && !diff:
-		g, err := checkoutAccess(home, cwd)
+func hostRules(home, cwd string, diff, asJSON bool, w io.Writer) error {
+	if diff {
+		_, review, err := settings.ReviewCheckout(home, cwd)
 		if err != nil {
 			return err
 		}
-		return printRules(w, g.Rules("checkout"), asJSON)
-	case provider == "" && grant == "":
-		_, review, err = settings.ReviewCheckout(home, cwd)
-	case grant != "":
-		review, err = settings.ReviewGrant(home, provider, grant)
-	default:
-		return policy.UsageError(rulesUsage)
+		return printDiff(w, review, asJSON)
 	}
+	g, err := checkoutAccess(home, cwd)
 	if err != nil {
 		return err
 	}
-	if diff {
-		return printDiff(w, review, asJSON)
-	}
-	if review.Changed() {
-		return settings.ErrChanged
-	}
-	return printRules(w, review.Current, asJSON)
+	return printRules(w, g.Rules("checkout"), asJSON)
 }
 
 func printRules(w io.Writer, s policy.Snapshot, asJSON bool) error {

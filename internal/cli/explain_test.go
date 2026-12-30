@@ -99,7 +99,7 @@ func TestExplainScope(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 	for _, line := range []string{
-		"", "--json", "aws", "aws help", "aws ecs list-services --help", "sh hidden", "--profile hidden aws ecs list-clusters",
+		"", "--json", "aws", "aws help", "aws ecs list-services --help", "sh hidden", "kubectl get pods", "git push origin main", "--profile hidden aws ecs list-clusters",
 		"--cluster demo aws ecs list-clusters", "--region eu-central-1 aws ecs list-clusters",
 		"--account 000000000000 aws ecs list-clusters", "--account hidden --region eu-central-1 aws ecs list-clusters",
 		"--account 000000000000 --region eu-central-1 --cluster hidden/invalid aws ecs list-clusters",
@@ -219,12 +219,12 @@ func TestExplainActiveSession(t *testing.T) {
 		t.Fatal("overrode the broker's scope", err)
 	}
 	// The client environment has no authority over the active host binding.
-	t.Setenv("PERMIT_MODE", "kubectl")
+	t.Setenv("PERMIT_MODE", "changes")
 	if err = Explain(strings.Fields("aws ecs list-clusters"), io.Discard); err != nil {
 		t.Fatal("client environment overrode the broker's AWS decision", err)
 	}
-	if err = Explain(strings.Fields("kubectl get pods"), io.Discard); policy.Code(err) != "policy" {
-		t.Fatal("environment added Kubernetes to an AWS session", err)
+	if err = Explain(strings.Fields("changes scope"), io.Discard); policy.Code(err) != "policy" {
+		t.Fatal("environment added proposals to a read session", err)
 	}
 	if after, err := j.File.Stat(); err != nil || before.Size() != after.Size() {
 		t.Fatal("preview added a live activity event", err)
@@ -246,7 +246,7 @@ func TestExplainRejectsInvalidReply(t *testing.T) {
 		func(e *access.Explanation) { e.Reason = "hidden\x1b[2J" },
 		func(e *access.Explanation) { e.Fields = []string{"hidden\n"} },
 	} {
-		e := access.Explain((access.Grants{AWS: &testfixture.Scope}).Preview(cmd, "session"))
+		e := access.Explain((access.Grants{AWS: &testfixture.Scope}).Compile(cmd, "session"))
 		change(&e)
 		if e.ValidReply("ecs list-clusters") {
 			t.Fatal("accepted invalid preview", e)

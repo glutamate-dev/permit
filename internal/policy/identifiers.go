@@ -2,8 +2,6 @@ package policy
 
 import "regexp"
 
-var GrantName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
-
 var DigestPattern = regexp.MustCompile("^[a-f0-9]{64}$")
 
 var Launchers = []string{"codex", "claude", "sh"}

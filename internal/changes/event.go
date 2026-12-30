@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/glutamate-dev/permit/internal/aws"
-	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
@@ -73,7 +72,7 @@ func (s Spec) Action() string {
 
 func validTarget(target string) bool {
 	platform, name, _ := strings.Cut(target, " ")
-	return platform == "kube" && kube.ValidName(name) || platform == "ecs" && aws.SimpleID.MatchString(name)
+	return platform == "ecs" && aws.SimpleID.MatchString(name)
 }
 
 func validConfirmations(items []Confirmation) bool {

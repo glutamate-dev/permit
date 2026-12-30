@@ -14,7 +14,6 @@ import (
 	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/cli/proxy"
-	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/display"
 	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/policy"
@@ -24,15 +23,12 @@ import (
 
 const explainUsage = `permit explain [--json] aws SERVICE OPERATION [OPTIONS]
 permit explain [--json] --account ID --region NAME [--cluster NAME] [--preset NAME] [--deny IDS] aws SERVICE OPERATION [OPTIONS]
-permit explain [--json] [--grant NAME] kubectl get|describe|logs ...
-permit explain [--json] [--grant NAME] mysql|redshift query < select.sql
-permit explain [--json] [--grant NAME] git fetch|push REMOTE BRANCH
 permit explain [--json] changes propose < changes.txt
 
-On the host the saved permissions of the checkout apply, unless you select one
-grant or hypothetical AWS settings.
+On the host the saved permissions of the checkout apply, unless you select
+hypothetical AWS settings.
 Use --cluster - for listing only. A session always uses its host-selected scope.
-No provider calls, grants, approvals or history. Exit 0 for allow or review,
+No provider calls, approvals or history. Exit 0 for allow or review,
 2 for invalid usage and 3 for scope or policy denial.`
 
 func Explain(args []string, w io.Writer) error { return ExplainInput(args, os.Stdin, w) }
@@ -47,7 +43,6 @@ func ExplainInput(args []string, in io.Reader, w io.Writer) error {
 	f.StringVar(&s.Cluster, "cluster", "", "")
 	f.StringVar(&s.Preset, "preset", "", "")
 	f.StringVar(&s.Deny, "deny", "", "")
-	grant := f.String("grant", "", "")
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err = fmt.Fprintln(w, explainUsage)
 		return err
@@ -57,11 +52,11 @@ func ExplainInput(args []string, in io.Reader, w io.Writer) error {
 	dir := ipc.ClientDir()
 	explicit := false
 	f.Visit(func(v *flag.Flag) {
-		if v.Name != "json" && v.Name != "grant" {
+		if v.Name != "json" {
 			explicit = true
 		}
 	})
-	if dir != "" && (explicit || *grant != "") {
+	if dir != "" && explicit {
 		return policy.Denied("Use the active session scope. Hypothetical scopes are host-only")
 	}
 	provider := f.Arg(0)
@@ -77,18 +72,13 @@ func ExplainInput(args []string, in io.Reader, w io.Writer) error {
 			return printPreview(w, access.Explanation{Decision: d, Offline: true}, *asJSON)
 		}
 		cmd = append([]string{"aws"}, clean...)
-	case "kubectl", "git":
-	case "mysql", "redshift", "changes":
-		if cmd[1] == "query" || cmd[1] == "propose" {
-			if len(cmd) != 2 || (provider == "changes") != (cmd[1] == "propose") {
+	case "changes":
+		if cmd[1] == "propose" {
+			if len(cmd) != 2 {
 				return policy.UsageError(explainUsage)
 			}
-			limit := int64(database.MaxSQL)
-			if provider == "changes" {
-				limit = changes.MaxProposalBytes
-			}
-			data, err := io.ReadAll(io.LimitReader(in, limit+1))
-			if err != nil || int64(len(data)) > limit {
+			data, err := io.ReadAll(io.LimitReader(in, changes.MaxProposalBytes+1))
+			if err != nil || len(data) > changes.MaxProposalBytes {
 				return policy.UsageError("Input exceeds the request limit")
 			}
 			cmd = append(cmd, string(data))
@@ -97,7 +87,7 @@ func ExplainInput(args []string, in io.Reader, w io.Writer) error {
 		return policy.UsageError(explainUsage)
 	}
 	if dir != "" {
-		// Only the broker knows the effective grants. Environment hints
+		// Only the broker knows the effective rules. Environment hints
 		// cannot expand, hide or override its decision.
 		var e access.Explanation
 		if err := proxy.SessionReply(dir, append([]string{"explain"}, cmd...), &e); err != nil {
@@ -109,27 +99,20 @@ func ExplainInput(args []string, in io.Reader, w io.Writer) error {
 		return printPreview(w, e, *asJSON)
 	}
 	if explicit {
-		if provider != "aws" || *grant != "" {
+		if provider != "aws" {
 			return policy.UsageError(explainUsage)
 		}
 		s.Profile, s.Cluster = "offline", aws.LocalCluster(s.Cluster)
 		if s.ValidateLocal() != nil {
 			return policy.UsageError(explainUsage)
 		}
-		return printPreview(w, access.Explain((access.Grants{AWS: &s}).Preview(cmd, "hypothetical")), *asJSON)
+		return printPreview(w, access.Explain((access.Grants{AWS: &s}).Compile(cmd, "hypothetical")), *asJSON)
 	}
 	home, cwd, err := session.LocalPaths()
 	if err != nil {
 		return err
 	}
-	if *grant == "" {
-		return explainCheckout(home, cwd, cmd, w, *asJSON)
-	}
-	g, err := loadGrant(home, *grant, provider)
-	if err != nil {
-		return err
-	}
-	return printPreview(w, access.Explain(g.Preview(cmd, "grant")), *asJSON)
+	return explainCheckout(home, cwd, cmd, w, *asJSON)
 }
 
 func explainCheckout(home, cwd string, cmd []string, w io.Writer, asJSON bool) error {
@@ -140,7 +123,7 @@ func explainCheckout(home, cwd string, cmd []string, w io.Writer, asJSON bool) e
 	if err != nil {
 		return err
 	}
-	return printPreview(w, access.Explain(g.Preview(cmd, "checkout")), asJSON)
+	return printPreview(w, access.Explain(g.Compile(cmd, "checkout")), asJSON)
 }
 
 // The structured decision has already been printed on stdout.

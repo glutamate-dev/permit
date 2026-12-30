@@ -1,6 +1,6 @@
 package cli
 
-const ConsoleUsage = `Permit  ·  Scoped reads and approved changes for coding agents
+const ConsoleUsage = `Permit  ·  Plan, check and audit AWS access
 
   permit                       Open the console in a terminal
   permit console               Browse reads, launch agents and review activity
@@ -10,11 +10,7 @@ const ConsoleUsage = `Permit  ·  Scoped reads and approved changes for coding a
   permit setup --project       Review and bind .permit.json to this checkout
   permit rules --project [--diff] [--json]  Preview shared AWS rules offline
   permit setup --scan [--json] Preview profiles from ~/.aws/config offline
-  permit changes help          Propose and review Kubernetes and ECS changes
-  permit kubectl help          Inspect workloads and opt into bounded pod logs
-  permit git help              Push approved branches with commits signed on the host
-  permit mysql help            Delegate SELECTs on RDS or Aurora MySQL
-  permit redshift help         Delegate bounded analytics on a provisioned cluster
+  permit changes help          Propose and review ECS changes
   permit doctor                Check tools, scope, identity and denial rules
   permit status [--since 24h] [--events | --request ID] [--json]
                                Summarize recent local broker sessions
@@ -29,6 +25,6 @@ const ConsoleUsage = `Permit  ·  Scoped reads and approved changes for coding a
   permit shell-init --local
                                Print Bash/Zsh functions for native sessions
 
-Native sessions require macOS. Access needs a trusted kubectl context, AWS CLI v2 profile or Git login.
+Native sessions require macOS and an AWS CLI v2 profile.
 Only requests sent to Permit are mediated. Restrict host permissions independently.
 `

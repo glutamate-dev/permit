@@ -98,7 +98,7 @@ func (q *changeQueue) propose(ctx context.Context, specs []changes.Spec, t *audi
 	} else if id != "" {
 		return q.receipt(id)
 	}
-	p := changes.Plan{Workspace: q.workspace, Agent: q.agent, Kube: q.kube, ECS: q.ecs, AccessDigest: t.PolicyDigest()}
+	p := changes.Plan{Workspace: q.workspace, Agent: q.agent, ECS: q.ecs, AccessDigest: t.PolicyDigest()}
 	p.ID = "cs-" + strings.ToLower(rand.Text()[:16])
 	p.Session = filepath.Base(q.j.File.Name())
 	p.Created = time.Now().UTC()
@@ -110,7 +110,7 @@ func (q *changeQueue) propose(ctx context.Context, specs []changes.Spec, t *audi
 		var x changes.Prepared
 		err := t.Call(s.Inspection(), func() error {
 			var err error
-			x, err = q.inspect(s, p.Created)
+			x, err = q.inspect(s)
 			return err
 		})
 		if err != nil {
@@ -219,7 +219,7 @@ func (q *changeQueue) finish(e *queuedChange, state, feedback string) {
 	}
 	q.update(e, -1, state)
 	for _, kind := range []string{"change", "decision"} {
-		if path, err := settings.GrantFile(q.home, kind, e.plan.ID); err == nil {
+		if path, err := settings.ReviewFile(q.home, kind, e.plan.ID); err == nil {
 			_ = os.Remove(path)
 		}
 	}
@@ -263,7 +263,7 @@ func (q *changeQueue) poll(ctx context.Context) {
 			q.finish(e, "cancelled", "")
 			continue
 		}
-		path, err := settings.GrantFile(q.home, "decision", e.plan.ID)
+		path, err := settings.ReviewFile(q.home, "decision", e.plan.ID)
 		if err != nil {
 			q.finish(e, "failed", "")
 			continue

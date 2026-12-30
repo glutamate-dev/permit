@@ -36,8 +36,7 @@ const (
 	accessPage    = "Permissions"
 	accessRules   = "Permission rules"
 	consentPage   = "Confirm access"
-	pickPage      = "Grants"
-	formPage      = "New grant"
+	clusterPage   = "Proposal cluster"
 )
 
 // State belongs to the event loop. Workers only receive copies of the request.
@@ -97,8 +96,6 @@ func (c *Console) finish(r completion) {
 		return
 	}
 	switch c.page {
-	case formPage:
-		c.switchOn()
 	case history, savedActivity:
 		c.title = "Last 24h"
 		if c.timeline {
@@ -237,7 +234,7 @@ func (c *Console) Run() (runErr error) {
 			case *tcell.EventPaste:
 				pasting = ev.Start()
 			case *tcell.EventKey:
-				if pasting && (ev.Key() != tcell.KeyRune || c.mode == "" && c.page != setupPage && c.page != formPage) {
+				if pasting && (ev.Key() != tcell.KeyRune || c.mode == "" && c.page != setupPage && c.page != clusterPage) {
 					continue
 				}
 				if cancel != nil {

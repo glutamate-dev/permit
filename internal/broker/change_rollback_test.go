@@ -14,7 +14,6 @@ import (
 
 	"github.com/glutamate-dev/permit/internal/audit"
 	"github.com/glutamate-dev/permit/internal/broker/internal/awscli"
-	"github.com/glutamate-dev/permit/internal/broker/internal/kubectl"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/cli/proxy"
 	"github.com/glutamate-dev/permit/internal/policy"
@@ -34,17 +33,17 @@ func TestChangeAutomaticRecovery(t *testing.T) {
 		name, blocked, uncertain, state string
 		restored                        []string
 	}{
-		{"reverse", "", "", "rolled_back", []string{"ecs worker", "kube api"}},
-		{"drift", "worker", "", "partial", []string{"kube api"}},
+		{"reverse", "", "", "rolled_back", []string{"ecs worker", "ecs api"}},
+		{"drift", "worker", "", "partial", []string{"ecs api"}},
 		{"unknown undo", "", "worker", "partial", []string{"ecs worker"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newChangeFixture(t)
 			q := f.q
 			f.deny, f.blockUndo, f.failUndo = "queue", tc.blocked, tc.uncertain
-			r := f.request(t, "propose", mixedRelease+"\nkube queue replicas=0\necs extra restart")
+			r := f.request(t, "propose", mixedRelease+"\necs queue desired=0\necs extra restart")
 			text := decideForTest(t, q, r.ID, "approve")
-			for _, part := range []string{"Automatic rollback", "#2 ecs worker", "worker:7\" -> \"worker:6", "web:v2\" -> \"registry.test/shop/web:v1", "Stop all writes on a timeout"} {
+			for _, part := range []string{"Automatic rollback", "#2 ecs worker", "worker:7\" -> \"worker:6", "api:2\" -> \"api:1", "Stop all writes on a timeout"} {
 				if !strings.Contains(text, part) {
 					t.Fatal(part, text)
 				}
@@ -57,7 +56,7 @@ func TestChangeAutomaticRecovery(t *testing.T) {
 			if tc.blocked != "" && got.Results[1].Rollback != "rollback_blocked" || tc.uncertain != "" && got.Results[1].Rollback != "rollback_unconfirmed" {
 				t.Fatal(got)
 			}
-			if again := f.request(t, "propose", mixedRelease+"\nkube queue replicas=0\necs extra restart"); again.ID != r.ID {
+			if again := f.request(t, "propose", mixedRelease+"\necs queue desired=0\necs extra restart"); again.ID != r.ID {
 				t.Fatal("replayed", again)
 			}
 			if err := q.j.Close(false); err != nil {
@@ -78,7 +77,7 @@ func TestChangeAutomaticRecovery(t *testing.T) {
 func TestChangeRestartRecovery(t *testing.T) {
 	f := newChangeFixture(t)
 	f.deny = "queue"
-	r := f.request(t, "propose", "kube api restart\necs worker desired=3 restart\nkube queue replicas=0")
+	r := f.request(t, "propose", "ecs api restart\necs worker desired=3 restart\necs queue desired=0")
 	text := decideForTest(t, f.q, r.ID, "approve")
 	if !strings.Contains(text, "restart cannot be undone") {
 		t.Fatal(text)
@@ -115,7 +114,7 @@ func TestChangeManualRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err = os.WriteFile(file, bytes.Replace(raw, []byte("web:v1"), []byte("web:v9"), 1), 0600); err != nil {
+				if err = os.WriteFile(file, bytes.Replace(raw, []byte("api:1"), []byte("api:9"), 1), 0600); err != nil {
 					t.Fatal(err)
 				}
 				if err := manualRollback(q.home, r.ID, rollbackLine(r.ID), io.Discard, f.factory); !errors.Is(err, errRecovery) || len(f.restored) != 0 {
@@ -163,9 +162,9 @@ func TestChangeManualRecovery(t *testing.T) {
 			if mode == "manual drift" {
 				original := q.restore
 				calls := 0
-				q.restore = func(r changes.Restoration, at time.Time) (changes.Prepared, error) {
+				q.restore = func(r changes.Restoration) (changes.Prepared, error) {
 					calls++
-					x, err := original(r, at)
+					x, err := original(r)
 					if calls > 2 {
 						x.Preview.State = changes.Digest("drift")
 					}
@@ -180,11 +179,11 @@ func TestChangeManualRecovery(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !slices.Equal(f.restored, []string{"ecs worker", "kube api"}) || !strings.Contains(out.String(), "manual rollback") || !strings.Contains(out.String(), "rolled_back") {
+			if err != nil || !slices.Equal(f.restored, []string{"ecs worker", "ecs api"}) || !strings.Contains(out.String(), "manual rollback") || !strings.Contains(out.String(), "rolled_back") {
 				t.Fatal(err, out.String(), f.restored)
 			}
 			if mode == "active" {
-				notices := q.j.TakeNotices([]string{"kubectl", "scope"})
+				notices := q.j.TakeNotices([]string{"changes", "scope"})
 				if len(notices) != 1 || notices[0].State != "rolled_back" {
 					t.Fatal("obsolete notice", notices)
 				}
@@ -210,7 +209,7 @@ func TestChangeNotice(t *testing.T) {
 	r := f.request(t, "propose", mixedChange)
 	decideForTest(t, f.q, r.ID, "approve")
 	f.q.poll(context.Background())
-	notices := f.q.j.TakeNotices([]string{"kubectl", "scope"})
+	notices := f.q.j.TakeNotices([]string{"changes", "scope"})
 	if len(notices) != 1 || len(f.q.j.TakeNotices(nil)) != 0 {
 		t.Fatal(notices)
 	}
@@ -237,7 +236,7 @@ func TestChangeRecoveryList(t *testing.T) {
 	check := func(want bool) {
 		t.Helper()
 		var out bytes.Buffer
-		if err := listRecoveries(&out, q.home); err != nil || strings.Contains(out.String(), r.ID) != want || strings.Contains(out.String(), "registry.test") || strings.Contains(out.String(), "worker:7") {
+		if err := listRecoveries(&out, q.home); err != nil || strings.Contains(out.String(), r.ID) != want || strings.Contains(out.String(), "api:2") || strings.Contains(out.String(), "worker:7") {
 			t.Fatal(err, out.String())
 		}
 	}
@@ -274,17 +273,16 @@ func TestChangePreconditionFailure(t *testing.T) {
 		{"already changed", changes.ErrNoEffect, true},
 		{"other task family", policy.ScopeError("changed family"), true},
 		{"other role", awscli.ErrRoleChanged, true},
-		{"other context", kubectl.ErrChanged, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newChangeFixture(t)
 			q := f.q
 			inspect := q.inspect
-			q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
+			q.inspect = func(s changes.Spec) (changes.Prepared, error) {
 				if len(f.writes) > 0 {
 					return changes.Prepared{}, tc.err
 				}
-				return inspect(s, at)
+				return inspect(s)
 			}
 			r := f.request(t, "propose", mixedRelease)
 			decideForTest(t, q, r.ID, "approve")
@@ -306,9 +304,9 @@ func TestChangeNoRollbackWithoutJournal(t *testing.T) {
 	q := f.q
 	f.deny = "worker"
 	restore := q.restore
-	q.restore = func(r changes.Restoration, at time.Time) (changes.Prepared, error) {
+	q.restore = func(r changes.Restoration) (changes.Prepared, error) {
 		q.j.File.Close()
-		return restore(r, at)
+		return restore(r)
 	}
 	r := f.request(t, "propose", mixedRelease)
 	decideForTest(t, q, r.ID, "approve")
@@ -326,13 +324,13 @@ func TestChangePreflightDistinguishesDriftAndUnreadableTargets(t *testing.T) {
 		{context.DeadlineExceeded, "blocked"},
 		{changes.ErrChangeState, "blocked"},
 		{changes.ErrDrift, "stale"},
-		{kubectl.ErrChanged, "stale"},
+		{awscli.ErrRoleChanged, "stale"},
 	} {
 		f := newChangeFixture(t)
 		q := f.q
 		r := f.request(t, "propose", mixedRelease)
 		decideForTest(t, q, r.ID, "approve")
-		q.inspect = func(changes.Spec, time.Time) (changes.Prepared, error) {
+		q.inspect = func(changes.Spec) (changes.Prepared, error) {
 			return changes.Prepared{}, tc.err
 		}
 		q.poll(context.Background())

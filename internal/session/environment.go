@@ -5,14 +5,10 @@ import (
 	"strings"
 )
 
-var blockedEnv = []string{
-	"AWS_", "AMAZON_", "BOTO_", "PERMIT_", "PATH=",
-	"GIT_", "GH_", "GITHUB_", "GITLAB_", "SSH_", "GPG_",
-	"KUBE", "K8S_", "HELM_",
-	"MYSQL", "MARIADB", "PG", "REDSHIFT", "DATABASE_", "DB_",
-}
+var blockedEnv = []string{"AWS_", "AMAZON_", "BOTO_", "PERMIT_", "PATH="}
 
-// Keep authentication material of every provider out of child processes.
+// Keep AWS authentication material out of child processes. Other
+// credentials are outside Permit's scope and pass through unchanged.
 // Permissions are never described here because they would go stale.
 func environment(path string) []string {
 	var env []string
@@ -24,8 +20,6 @@ func environment(path string) []string {
 	return append(env,
 		"PATH="+path+":"+os.Getenv("PATH"),
 		"PERMIT_SESSION="+path,
-		"KUBECONFIG=/dev/null",
-		"KUBECTL_KUBERC=false",
 		"AWS_CONFIG_FILE=/dev/null",
 		"AWS_SHARED_CREDENTIALS_FILE=/dev/null",
 		"AWS_EC2_METADATA_DISABLED=true",

@@ -1,7 +1,6 @@
 package audit
 
 import (
-	"cmp"
 	"os"
 	"slices"
 
@@ -21,7 +20,7 @@ type proposalTrace struct {
 func (s *SessionSummary) linkProposal(e Event) error {
 	p := s.proposals[e.Request]
 	if d := e.Decision; d != nil && d.Effect == policy.Review && d.Action == "changes propose" {
-		if p != nil || s.Provider != "changes" && s.Provider != "session" {
+		if p != nil || s.Provider != "session" {
 			return ErrHistory
 		}
 		s.proposals[e.Request] = &proposalTrace{decision: *d}
@@ -71,7 +70,7 @@ func Replay(f *os.File, plan changes.Plan) (changes.Progress, error) {
 	}
 	p := s.proposals[plan.Request]
 	if p == nil || !p.submitted || p.id != plan.ID || p.decision.Ref != plan.Rule ||
-		p.decision.PolicyDigest != cmp.Or(plan.AccessDigest, plan.PolicyDigest) ||
+		p.decision.PolicyDigest != plan.AccessDigest ||
 		!slices.Equal(p.decision.Strategies, plan.Strategies) || len(p.inspections) != len(plan.Steps) {
 		return changes.Progress{}, ErrHistory
 	}

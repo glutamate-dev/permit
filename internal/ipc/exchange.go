@@ -39,16 +39,6 @@ func Exchange(dir string, cmd []string) (Reply, error) {
 	if len(cmd) == 3 && cmd[0] == "changes" && cmd[1] == "propose" {
 		timeout = 5 * time.Minute
 	}
-	if len(cmd) == 3 && (cmd[0] == "redshift" || cmd[0] == "mysql") && cmd[1] == "query" {
-		// Allow for queueing (45s), four AWS calls (20s each) and
-		// the bounded database session (40s) before discarding a reply.
-		timeout = 3 * time.Minute
-	}
-	if cmd[0] == "git" {
-		// Allow for queueing (45s), one bounded host request (4m) and the
-		// final check of an uncertain push (20s).
-		timeout = 6 * time.Minute
-	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		time.Sleep(75 * time.Millisecond)

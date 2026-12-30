@@ -30,18 +30,10 @@ func (x Preview) RecoveryText() string {
 	}
 	var fields []string
 	if s.Count != nil {
-		label := "replicas"
-		if s.Platform == "ecs" {
-			label = "desired tasks"
-		}
-		fields = append(fields, fmt.Sprintf("%s %d -> %d", label, *x.Spec.Count, *s.Count))
+		fields = append(fields, fmt.Sprintf("desired tasks %d -> %d", *x.Spec.Count, *s.Count))
 	}
 	if s.Version != "" {
-		label := "task definition"
-		if s.Platform == "kube" {
-			label = "image for " + s.Container
-		}
-		fields = append(fields, label+" "+strconv.QuoteToASCII(x.Spec.Version)+" -> "+strconv.QuoteToASCII(s.Version))
+		fields = append(fields, "task definition "+strconv.QuoteToASCII(x.Spec.Version)+" -> "+strconv.QuoteToASCII(s.Version))
 	}
 	if x.Spec.Restart {
 		fields = append(fields, "restart cannot be undone")

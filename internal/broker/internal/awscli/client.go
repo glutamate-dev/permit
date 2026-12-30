@@ -78,7 +78,7 @@ func HostCLI(s aws.Scope, ctx context.Context, home, cli string) Reader {
 		cmd.Stdout = &out
 		cmd.WaitDelay = time.Second
 		if err := cmd.Run(); err != nil {
-			if write && c.Err() == nil && hostexec.RejectedWrite(err, &out, &diagnostic, true) {
+			if write && c.Err() == nil && hostexec.RejectedWrite(err, &out, &diagnostic) {
 				return nil, changes.ErrWriteRejected
 			}
 			return nil, fmt.Errorf("AWS %s %s failed. Check host login, permissions, timeout or response size", args[0], args[1])

@@ -6,17 +6,10 @@ import (
 	"time"
 
 	"github.com/glutamate-dev/permit/internal/aws"
-	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
 var IDPattern = regexp.MustCompile(`^cs-[a-z2-7]{16}$`)
-
-type KubeScope struct {
-	Logs                                   bool
-	Grant, Context, Namespace, Fingerprint string
-	Created                                time.Time
-}
 
 const PlanSchema = 1
 
@@ -25,17 +18,14 @@ const PlanSchema = 1
 type Plan struct {
 	Schema       int
 	PolicyDigest string
-	// AccessDigest identifies all rules of the session at submission. Plans
-	// from single-purpose sessions leave it empty.
-	AccessDigest string `json:",omitempty"`
+	AccessDigest string // all rules of the session at submission
 	Rule         policy.Ref
 	Strategies   []policy.Ref
 
 	Request                       string
 	ID, Session, Agent, Workspace string
 	Created                       time.Time
-	Kube                          *KubeScope `json:",omitempty"`
-	ECS                           *aws.Scope `json:",omitempty"`
+	ECS                           aws.Scope
 	Steps                         []Preview
 }
 
@@ -86,18 +76,11 @@ type Receipt struct {
 // in the plan digest. Reopening with changed definitions requires review.
 func (p *Plan) Bind(request string) {
 	p.Schema, p.Request = PlanSchema, request
-	var k *kube.Grant
-	if p.Kube != nil {
-		k = &kube.Grant{Name: p.Kube.Grant, Namespace: p.Kube.Namespace, Logs: p.Kube.Logs}
-	}
-	rules := SessionRules(p.ECS, k, "session")
+	rules := planRules(p.ECS)
 	p.PolicyDigest = rules.Digest()
 	proposal, _ := rules.Lookup("changes.propose")
 	p.Rule = proposal.Ref
-	p.Strategies = nil
-	for _, step := range p.Steps {
-		p.Strategies = includeStrategy(p.Strategies, step.Spec.Platform)
-	}
+	p.Strategies = ECS().refs()
 }
 
 func (p Plan) current() bool {

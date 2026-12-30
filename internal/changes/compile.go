@@ -21,16 +21,11 @@ func Compile(snapshot policy.Snapshot, args []string) ([]Spec, policy.Decision) 
 		verb = "propose"
 		specs, err = ParseProposal(args[2])
 		rule, ok := snapshot.Lookup("changes.propose")
-		if !ok || rule.Effect != policy.Review || !slices.Contains(rule.Requires, "host_approval") {
+		switch {
+		case !ok || rule.Effect != policy.Review || !slices.Contains(rule.Requires, "host_approval"):
 			err = policy.ScopeError("No host-reviewed proposal permission in this session")
-			break
-		}
-		for _, s := range specs {
-			strategy, ok := StrategyFor(s.Platform)
-			if !ok || !strategy.available(snapshot) {
-				err = policy.ScopeError("Required rollout or recovery strategy outside this session")
-				break
-			}
+		case err == nil && !ECS().available(snapshot):
+			err = policy.ScopeError("Required rollout or recovery strategy outside this session")
 		}
 	default:
 		if len(args) > 1 && slices.Contains([]string{"propose", "scope", "status", "approve", "reject", "review", "rollback"}, args[1]) {
@@ -49,8 +44,8 @@ func Compile(snapshot policy.Snapshot, args []string) ([]Spec, policy.Decision) 
 	if verb == "propose" {
 		d.Reason = "Proposal requires live inspection and separate host approval. A return to zero also requires confirmation"
 		d.Requires = append(slices.Clone(d.Requires), "check_recovery_to_zero")
+		d.Strategies = ECS().refs()
 		for _, s := range specs {
-			d.Strategies = includeStrategy(d.Strategies, s.Platform)
 			if s.Count != nil && *s.Count == 0 && !slices.Contains(d.Requires, "confirm_scale_to_zero") {
 				d.Requires = append(d.Requires, "confirm_scale_to_zero")
 			}

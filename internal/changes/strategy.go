@@ -9,7 +9,6 @@ import (
 // A strategy describes how the host carries out an approved step. A
 // strategy reference alone never authorizes a provider call.
 type Strategy struct {
-	Platform      string
 	Rollout       policy.Ref
 	Recovery      policy.Ref
 	Permissions   []string
@@ -17,45 +16,26 @@ type Strategy struct {
 	Ready         string
 }
 
-func StrategyFor(platform string) (Strategy, bool) {
-	switch platform {
-	case "ecs":
-		return Strategy{
-			Platform:    "ecs",
-			Rollout:     policy.Builtin("ecs.rolling", 1),
-			Recovery:    policy.Builtin("ecs.restore", 1),
-			Permissions: []string{"ecs:DescribeServices", "ecs:DescribeTaskDefinition", "ecs:UpdateService"},
-			Preconditions: []string{
-				"one role-pinned cluster",
-				"active ECS replica service with one matching primary",
-				"same task family and verified task settings for deployments",
-				"state can change between the last check and the update",
-			},
-			Ready: "The expected primary must be the only deployment with the requested tasks running and none pending.",
-		}, true
-	case "kube":
-		return Strategy{
-			Platform:    "kube",
-			Rollout:     policy.Builtin("kube.deployment", 1),
-			Recovery:    policy.Builtin("kube.restore", 1),
-			Permissions: []string{"deployments.get", "deployments.patch"},
-			Preconditions: []string{
-				"one granted namespace",
-				"unpaused Deployment, degraded workloads eligible",
-				"same UID and resource version at patch time",
-				"same image repository for deployments",
-			},
-			Ready: "The controller must observe the expected generation with all requested replicas updated, ready and available.",
-		}, true
+// ECS is the only strategy for changes that Permit carries out itself.
+func ECS() Strategy {
+	return Strategy{
+		Rollout:     policy.Builtin("ecs.rolling", 1),
+		Recovery:    policy.Builtin("ecs.restore", 1),
+		Permissions: []string{"ecs:DescribeServices", "ecs:DescribeTaskDefinition", "ecs:UpdateService"},
+		Preconditions: []string{
+			"one role-pinned cluster",
+			"active ECS replica service with one matching primary",
+			"same task family and verified task settings for deployments",
+			"state can change between the last check and the update",
+		},
+		Ready: "The expected primary must be the only deployment with the requested tasks running and none pending.",
 	}
-	return Strategy{}, false
 }
 
+func (s Strategy) refs() []policy.Ref { return []policy.Ref{s.Rollout, s.Recovery} }
+
 func (s Strategy) Rules() []policy.Rule {
-	example := "ecs worker desired=3"
-	if s.Platform == "kube" {
-		example = "kube worker replicas=3"
-	}
+	const example = "ecs worker desired=3"
 	limits := append(slices.Clone(s.Preconditions),
 		"host approval and per-target zero confirmation",
 		"recheck the complete set and each target before writing",
@@ -64,13 +44,13 @@ func (s Strategy) Rules() []policy.Rule {
 		s.Ready)
 	return []policy.Rule{
 		{
-			Ref: s.Rollout, Action: s.Platform + " rollout",
+			Ref: s.Rollout, Action: "ecs rollout",
 			Capability: "changes.rollout", Effect: policy.Review,
 			Requires: s.Permissions, Limits: limits,
 			Example: example, Blocked: example + " restart restart",
 		},
 		{
-			Ref: s.Recovery, Action: s.Platform + " restore",
+			Ref: s.Recovery, Action: "ecs restore",
 			Capability: "changes.recovery", Effect: policy.Review,
 			Requires: s.Permissions,
 			Limits: []string{
@@ -88,20 +68,11 @@ func (s Strategy) Rules() []policy.Rule {
 }
 
 func (s Strategy) available(snapshot policy.Snapshot) bool {
-	for _, ref := range []policy.Ref{s.Rollout, s.Recovery} {
+	for _, ref := range s.refs() {
 		rule, ok := snapshot.Lookup(ref.ID)
 		if !ok || rule.Ref != ref || rule.Effect != policy.Review {
 			return false
 		}
 	}
 	return true
-}
-
-// Keep the strategy order identical in explanations and approved plans.
-func includeStrategy(refs []policy.Ref, platform string) []policy.Ref {
-	s, ok := StrategyFor(platform)
-	if !ok || slices.Contains(refs, s.Rollout) {
-		return refs
-	}
-	return append(refs, s.Rollout, s.Recovery)
 }

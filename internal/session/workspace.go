@@ -36,3 +36,23 @@ func LocalPaths() (string, string, error) {
 }
 
 var AWSPaths = []string{"/opt/homebrew/bin/aws", "/usr/local/bin/aws"}
+
+// Git runs programs named in these files. The operator's own git commands
+// would run them outside the sandbox after the session.
+func gitControls(workspace string) []string {
+	var paths []string
+	for _, name := range []string{"hooks", "config", "config.worktree", "commondir", "modules"} {
+		paths = append(paths, filepath.Join(workspace, ".git", name))
+	}
+	return paths
+}
+
+// Linked worktrees keep .git elsewhere, outside the writable workspace.
+func standardCheckout(dir string) bool {
+	st, err := os.Lstat(filepath.Join(dir, ".git"))
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(dir, ".git", "commondir"))
+	return os.IsNotExist(err)
+}

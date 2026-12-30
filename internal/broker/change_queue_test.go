@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/glutamate-dev/permit/internal/audit"
-	"github.com/glutamate-dev/permit/internal/broker/internal/kubectl"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/cli/proxy"
 	"github.com/glutamate-dev/permit/internal/policy"
@@ -22,7 +21,11 @@ import (
 	"github.com/glutamate-dev/permit/internal/testfixture"
 )
 
-const mixedChange = "kube api replicas=3\necs worker restart\nkube queue replicas=0"
+// Each service starts with two tasks and a first revision.
+const (
+	mixedChange  = "ecs api desired=3\necs worker restart\necs queue desired=0"
+	mixedRelease = "ecs api desired=3 task=api:2\necs worker desired=3 task=worker:7"
+)
 
 type changeFixture struct {
 	q                         *changeQueue
@@ -35,33 +38,21 @@ type changeFixture struct {
 func newChangeFixture(t *testing.T) *changeFixture {
 	t.Helper()
 	home := testfixture.PhysicalDir(t)
-	g := testfixture.Kube(home)
 	b := &AWS{testfixture.Scope, func(...string) ([]byte, error) { t.Error("unexpected AWS command"); return nil, policy.ErrDenied }}
 	b.RoleID = "AROA12345678901234567"
-	k := &kubectl.Session{Grant: g, Home: home}
 	cwd := testfixture.PhysicalDir(t)
 	if _, err := settings.Checkout(home, cwd, &b.Scope); err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.SaveKube(home, g); err != nil {
-		t.Fatal(err)
-	}
-	j, err := audit.OpenSession(home, cwd, audit.SessionInfo{Provider: "changes", Agent: "sh", Effective: audit.Evidence(changeGrants(k, b).Rules("session"))})
+	j, err := audit.OpenSession(home, cwd, audit.SessionInfo{Provider: "session", Agent: "sh", Effective: audit.Evidence(changeGrants(b).Rules("session"))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { j.File.Close() })
-	q := newChangeQueue(context.Background(), j, home, cwd, "sh", k, b)
+	q := newChangeQueue(context.Background(), j, home, cwd, "sh", b)
 	f := &changeFixture{q: q}
-	q.inspect = func(s changes.Spec, created time.Time) (changes.Prepared, error) {
-		step := changes.Preview{Spec: s, Before: 2, State: changes.Digest(s.Name), Target: changes.Digest(s)}
-		if s.Platform == "ecs" {
-			step.Current = "worker:6"
-			step.Primary = changes.Digest("old")
-		}
-		if s.Platform == "kube" && s.Version != "" {
-			step.Current = "registry.test/shop/web:v1"
-		}
+	q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+		step := testPreview(s)
 		if s.Name == f.drift {
 			step.State = changes.Digest("changed")
 		}
@@ -80,7 +71,7 @@ func newChangeFixture(t *testing.T) *changeFixture {
 			return nil
 		}}, nil
 	}
-	q.restore = func(r changes.Restoration, created time.Time) (changes.Prepared, error) {
+	q.restore = func(r changes.Restoration) (changes.Prepared, error) {
 		s, ok := r.Original.Inverse()
 		if !ok || s.Name == f.blockUndo {
 			return changes.Prepared{}, changes.ErrDrift
@@ -98,6 +89,14 @@ func newChangeFixture(t *testing.T) *changeFixture {
 		}}, nil
 	}
 	return f
+}
+
+func testPreview(s changes.Spec) changes.Preview {
+	step := changes.Preview{Spec: s, Before: 2, State: changes.Digest(s.Name), Target: changes.Digest(s), Primary: changes.Digest("old"), Current: s.Name + ":1"}
+	if s.Name == "worker" {
+		step.Current = "worker:6"
+	}
+	return step
 }
 
 func (f *changeFixture) request(t *testing.T, op, data string) changes.Receipt {
@@ -166,7 +165,7 @@ func TestChangeQueue(t *testing.T) {
 		t.Fatal("unapproved write")
 	}
 	review := decideForTest(t, q, r.ID, "approve")
-	for _, part := range []string{"kube api", "2 -> 3", "ecs worker", "WARNING", "2 -> 0", "Kubernetes", "namespace shop", "ECS · account", "no conditional update", "Plan SHA-256"} {
+	for _, part := range []string{"ecs api", "2 -> 3", "ecs worker", "WARNING", "2 -> 0", "ECS · account", "no conditional update", "Plan SHA-256"} {
 		if !strings.Contains(review, part) {
 			t.Error(part, review)
 		}
@@ -177,7 +176,7 @@ func TestChangeQueue(t *testing.T) {
 	q.poll(context.Background())
 	q.poll(context.Background())
 	r = f.request(t, "status", r.ID)
-	if r.State != "applied" || !slices.Equal(f.writes, []string{"kube api", "ecs worker", "kube queue"}) {
+	if r.State != "applied" || !slices.Equal(f.writes, []string{"ecs api", "ecs worker", "ecs queue"}) {
 		t.Fatal(r, f.writes)
 	}
 	if _, err := pendingReview(q.home, r.ID); err == nil {
@@ -223,7 +222,7 @@ func TestChangeStopConditions(t *testing.T) {
 				t.Fatal("feedback missing")
 			}
 			if tc.want == "revise" {
-				next := f.request(t, "propose", "kube api replicas=4")
+				next := f.request(t, "propose", "ecs api desired=4")
 				if next.ID == r.ID || next.State != "pending" || len(f.writes) > 0 {
 					t.Fatal("revision must have its own approval", next)
 				}
@@ -250,7 +249,7 @@ func TestChangeBindingAndRecording(t *testing.T) {
 			switch name {
 			case "altered review":
 				decideForTest(t, q, r.ID, "approve")
-				path, _ := settings.GrantFile(q.home, "change", r.ID)
+				path, _ := settings.ReviewFile(q.home, "change", r.ID)
 				data, _ := os.ReadFile(path)
 				if err := os.WriteFile(path, bytes.Replace(data, []byte("api"), []byte("other"), 1), 0600); err != nil {
 					t.Fatal(err)
@@ -296,8 +295,8 @@ func TestChangeDuringReview(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	inspect := q.inspect
-	q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
-		x, err := inspect(s, at)
+	q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+		x, err := inspect(s)
 		apply := x.Apply
 		x.Apply = func() error {
 			close(started)
@@ -312,7 +311,7 @@ func TestChangeDuringReview(t *testing.T) {
 	}
 	go func() { defer close(done); q.watch(ctx) }()
 	defer func() { cancel(); <-done }()
-	r := f.request(t, "propose", "kube api restart")
+	r := f.request(t, "propose", "ecs api restart")
 	other := f.request(t, "propose", "ecs worker restart")
 	if other.State != "pending" || other.ID == r.ID {
 		t.Fatal(other)
@@ -332,7 +331,7 @@ func TestChangeDuringReview(t *testing.T) {
 	}
 	decideForTest(t, q, other.ID, "revise wait for next week")
 	// Interleave an independent client request with the worker's result.
-	trace, err := q.j.Begin(policy.Decide(policy.Builtin("changes.scope", 1), "changes scope", "changes.scope", "Session scope", nil), nil)
+	trace, err := q.j.Begin(policy.Decide(policy.Builtin("changes.scope", 2), "changes scope", "changes.scope", "Session scope", nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +355,7 @@ func TestChangeDuringReview(t *testing.T) {
 	if state = f.request(t, "status", r.ID); state.State != "applied" {
 		t.Fatal(state)
 	}
-	for _, tc := range []struct{ id, state, op string }{{r.ID, "applied", "#1 kube api restart"}, {other.ID, "skipped", "#1 ecs worker restart"}} {
+	for _, tc := range []struct{ id, state, op string }{{r.ID, "applied", "#1 ecs api restart"}, {other.ID, "skipped", "#1 ecs worker restart"}} {
 		var out bytes.Buffer
 		if err := changeStatus(&out, q.home, tc.id); err != nil || !strings.Contains(out.String(), tc.state) || !strings.Contains(out.String(), tc.op) || strings.Contains(out.String(), "next week") {
 			t.Fatal(err, out.String())
@@ -368,17 +367,17 @@ func TestChangeDriftAfterFirstWrite(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
 	inspect := q.inspect
-	q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
+	q.inspect = func(s changes.Spec) (changes.Prepared, error) {
 		if len(f.writes) > 0 {
 			f.drift = "worker"
 		}
-		return inspect(s, at)
+		return inspect(s)
 	}
 	r := f.request(t, "propose", mixedChange)
 	decideForTest(t, q, r.ID, "approve")
 	q.poll(context.Background())
 	got := f.request(t, "status", r.ID)
-	if got.State != "rolled_back" || got.Results[0].Rollback != "rolled_back" || got.Results[1].State != "stale" || got.Results[2].State != "skipped" || !slices.Equal(f.writes, []string{"kube api"}) || !slices.Equal(f.restored, f.writes) {
+	if got.State != "rolled_back" || got.Results[0].Rollback != "rolled_back" || got.Results[1].State != "stale" || got.Results[2].State != "skipped" || !slices.Equal(f.writes, []string{"ecs api"}) || !slices.Equal(f.restored, f.writes) {
 		t.Fatal(got, f.writes)
 	}
 }
@@ -410,9 +409,9 @@ func TestChangeRecordingFailureStopsDispatch(t *testing.T) {
 			decideForTest(t, q, r.ID, "approve")
 			inspect := q.inspect
 			calls := 0
-			q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
+			q.inspect = func(s changes.Spec) (changes.Prepared, error) {
 				calls++
-				x, err := inspect(s, at)
+				x, err := inspect(s)
 				if calls == len(r.Results)+1 {
 					if name == "before dispatch" {
 						q.j.File.Close()
@@ -432,13 +431,13 @@ func TestChangeRecordingFailureStopsDispatch(t *testing.T) {
 			if name == "before dispatch" && (len(f.writes) != 0 || e.Receipt.State != "failed") {
 				t.Fatal(f.writes, e.Receipt)
 			}
-			if name == "after first write" && (!slices.Equal(f.writes, []string{"kube api"}) || e.Receipt.State != "unconfirmed" || e.Receipt.Results[0].State != "unconfirmed") {
+			if name == "after first write" && (!slices.Equal(f.writes, []string{"ecs api"}) || e.Receipt.State != "unconfirmed" || e.Receipt.Results[0].State != "unconfirmed") {
 				t.Fatal(f.writes, e.Receipt)
 			}
 			if !errors.Is(q.j.Err, audit.ErrHistory) || e.Receipt.Results[1].State != "skipped" {
 				t.Fatal(q.j.Err, e.Receipt)
 			}
-			if _, err := f.q.handle([]string{"changes", "propose", "kube other restart"}, q.j); !errors.Is(err, audit.ErrHistory) {
+			if _, err := f.q.handle([]string{"changes", "propose", "ecs other restart"}, q.j); !errors.Is(err, audit.ErrHistory) {
 				t.Fatal(err)
 			}
 			if _, err := pendingReview(q.home, r.ID); err == nil {
@@ -452,18 +451,18 @@ func TestChangeQueueLimitsAndCancellation(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
 	for _, target := range []string{"one", "two", "three", "four"} {
-		f.request(t, "propose", "kube "+target+" restart")
+		f.request(t, "propose", "ecs "+target+" restart")
 	}
-	if _, err := f.q.handle([]string{"changes", "propose", "kube five restart"}, q.j); !errors.Is(err, policy.ErrDenied) {
+	if _, err := f.q.handle([]string{"changes", "propose", "ecs five restart"}, q.j); !errors.Is(err, policy.ErrDenied) {
 		t.Fatal(err)
 	}
 	r := q.entries[0].Receipt
 	decideForTest(t, q, r.ID, "approve")
 	ctx, cancel := context.WithCancel(context.Background())
 	inspect := q.inspect
-	q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
+	q.inspect = func(s changes.Spec) (changes.Prepared, error) {
 		cancel()
-		return inspect(s, at)
+		return inspect(s)
 	}
 	q.poll(ctx)
 	if len(f.writes) > 0 || f.request(t, "status", r.ID).State != "cancelled" {
@@ -473,7 +472,7 @@ func TestChangeQueueLimitsAndCancellation(t *testing.T) {
 		q.finish(entry, "cancelled", "")
 	}
 	for _, kind := range []string{"change", "decision"} {
-		if names, err := settings.GrantNames(q.home, kind); err != nil || len(names) != 0 {
+		if names, err := settings.ReviewIDs(q.home, kind); err != nil || len(names) != 0 {
 			t.Fatal(kind, names, err)
 		}
 	}
@@ -482,11 +481,11 @@ func TestChangeQueueLimitsAndCancellation(t *testing.T) {
 func TestChangePruneInterruptedReview(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
-	r := f.request(t, "propose", "kube api restart")
+	r := f.request(t, "propose", "ecs api restart")
 	decideForTest(t, q, r.ID, "revise private feedback")
 	paths := []string{}
 	for _, kind := range []string{"change", "decision"} {
-		path, err := settings.GrantFile(q.home, kind, r.ID)
+		path, err := settings.ReviewFile(q.home, kind, r.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -499,7 +498,7 @@ func TestChangePruneInterruptedReview(t *testing.T) {
 		}
 	}
 	unrelated := "cs-abcdefghijklmnop"
-	otherPath, err := settings.GrantFile(q.home, "change", unrelated)
+	otherPath, err := settings.ReviewFile(q.home, "change", unrelated)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,8 +517,8 @@ func TestChangePruneInterruptedReview(t *testing.T) {
 	if saved, err := os.ReadFile(otherPath); err != nil || string(saved) != "unrelated" {
 		t.Fatal("touched unrelated record", err)
 	}
-	if _, err := settings.LoadKube(q.home, q.kube.Grant); err != nil {
-		t.Fatal("removed grant", err)
+	if _, err := settings.LaunchScope(q.home, q.workspace); err != nil {
+		t.Fatal("removed the checkout scope", err)
 	}
 	var out bytes.Buffer
 	if err := changeStatus(&out, q.home, r.ID); err != nil || !strings.Contains(out.String(), "cancelled") || strings.Contains(out.String(), "private feedback") {
@@ -529,52 +528,42 @@ func TestChangePruneInterruptedReview(t *testing.T) {
 
 func TestChangeSessionIsolation(t *testing.T) {
 	home, cwd := testfixture.PhysicalDir(t), testfixture.PhysicalDir(t)
-	ctx := context.Background()
-	g := testfixture.Kube(home)
-	if err := settings.SaveKube(home, g); err != nil {
-		t.Fatal(err)
-	}
-	k := &kubectl.Session{Home: home, Grant: g, Read: func(context.Context, string) ([]byte, error) {
-		t.Fatal("unexpected Kubernetes read")
-		return nil, policy.ErrDenied
-	}}
 	b := &AWS{testfixture.Scope, func(...string) ([]byte, error) { t.Fatal("unexpected AWS call"); return nil, policy.ErrDenied }}
 	b.RoleID = changeRole
 	if _, err := settings.Checkout(home, cwd, &b.Scope); err != nil {
 		t.Fatal(err)
 	}
-	kj := testfixture.ScopedJournal(t, home, "changes", changeGrants(k, nil).Rules("session"))
-	ej := testfixture.ScopedJournal(t, home, "changes", changeGrants(nil, b).Rules("session"))
-	kubeOnly := newChangeQueue(ctx, kj, home, cwd, "sh", k, nil)
-	ecsOnly := newChangeQueue(ctx, ej, home, cwd, "sh", nil, b)
+	j := testfixture.ScopedJournal(t, home, "session", changeGrants(b).Rules("session"))
+	q := newChangeQueue(context.Background(), j, home, cwd, "sh", b)
+	reads := testfixture.ScopedJournal(t, home, "", b.Scope.Rules("session"))
 	for _, tc := range []struct {
 		handle  requestHandler
 		journal *audit.Journal
 		args    []string
 	}{
-		{kubeOnly.handle, kj, []string{"changes", "propose", "kube api restart\necs worker restart"}},
-		{ecsOnly.handle, ej, []string{"changes", "propose", "ecs worker restart\nkube api restart"}},
-		{kubeOnly.handle, kj, []string{"ecs", "describe-services", "--cluster", "demo", "--services", "worker"}},
-		{ecsOnly.handle, ej, []string{"kubectl", "get", "deployments"}},
-		{b.Handle, testfixture.ScopedJournal(t, home, "", b.Scope.Rules("session")), []string{"changes", "propose", "ecs worker restart"}},
-		{kubeHandler(k, ctx), testfixture.ScopedJournal(t, home, "kubectl", k.Grant.Rules("session")), []string{"changes", "propose", "kube api restart"}},
+		{q.handle, j, []string{"changes", "propose", "ecs worker restart\nkube api restart"}},
+		{q.handle, j, []string{"aws", "ecs", "describe-services", "--cluster", "other", "--services", "worker"}},
+		{q.handle, j, []string{"kubectl", "get", "deployments"}},
+		{b.Handle, reads, []string{"changes", "propose", "ecs worker restart"}},
 	} {
-		if _, err := tc.handle(tc.args, tc.journal); !errors.Is(err, policy.ErrDenied) {
+		if data, err := tc.handle(tc.args, tc.journal); err == nil || data != nil {
 			t.Fatal(tc.args, err)
 		}
 	}
-	if len(kubeOnly.entries)+len(ecsOnly.entries) != 0 {
+	if len(q.entries) != 0 {
 		t.Fatal("out-of-scope proposal")
 	}
-	if _, err := ecsOnly.handle([]string{"changes", "propose", "ecs worker restart"}, nil); !errors.Is(err, audit.ErrHistory) {
-		t.Fatal(err)
+	for _, journal := range []*audit.Journal{nil, reads} {
+		if _, err := q.handle([]string{"changes", "propose", "ecs worker restart"}, journal); !errors.Is(err, audit.ErrHistory) {
+			t.Fatal(err)
+		}
 	}
 	report := testfixture.Sessions(t, home)
-	blocked := 0
+	refused := 0
 	for _, s := range report.Sessions {
-		blocked += s.Blocked
+		refused += s.Blocked + s.Invalid
 	}
-	if len(report.Sessions) != 4 || blocked != 6 {
+	if len(report.Sessions) != 2 || refused != 4 {
 		t.Fatal(report)
 	}
 }

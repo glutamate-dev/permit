@@ -2,7 +2,6 @@ package broker
 
 import (
 	"context"
-	"time"
 
 	"github.com/glutamate-dev/permit/internal/changes"
 )
@@ -13,7 +12,7 @@ func (e *queuedChange) guard(i int) changes.Restoration {
 
 // Restore independent targets in reverse application order. A lost reply
 // stops the loop immediately, including when the lost reply was to a restore.
-func (q *changeQueue) rollback(ctx context.Context, e *queuedChange, created time.Time, reviewed changes.RollbackReview) string {
+func (q *changeQueue) rollback(ctx context.Context, e *queuedChange, reviewed changes.RollbackReview) string {
 	manual := reviewed != nil
 	if q.update(e, -1, "rolling_back") != nil {
 		return "partial"
@@ -45,7 +44,7 @@ func (q *changeQueue) rollback(ctx context.Context, e *queuedChange, created tim
 			outcome = "partial"
 			continue
 		}
-		step, err := e.target.restore(r, created)
+		step, err := e.target.restore(r)
 		if err != nil || !step.Executable() || manual && changes.Digest(step.Preview) != reviewed[i] {
 			if q.update(e, i, "rollback_blocked") != nil {
 				return "partial"

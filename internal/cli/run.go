@@ -6,13 +6,11 @@ import (
 	"os"
 
 	"github.com/glutamate-dev/permit/internal/cli/proxy"
-	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/ipc"
-	"github.com/glutamate-dev/permit/internal/observe"
 	"github.com/glutamate-dev/permit/internal/session"
 )
 
-const Usage = ConsoleUsage + "\n" + session.Usage + "\n" + observe.Usage
+const Usage = ConsoleUsage + "\n" + session.Usage
 
 func Run(args []string) error {
 	if len(args) == 0 && session.Interactive() && ipc.ClientDir() == "" {
@@ -27,12 +25,6 @@ func Run(args []string) error {
 		return Access(args[1:], os.Stdin, os.Stdout)
 	case "changes":
 		return ChangesCommand(args[1:], os.Stdin, os.Stdout)
-	case "kubectl":
-		return KubeCommand(args[1:], os.Stdout)
-	case "git":
-		return GitCommand(args[1:], os.Stdout)
-	case "redshift", "mysql":
-		return DatabaseCommand(database.Kind(args[0]), args[1:], os.Stdin, os.Stdout)
 	case "codex", "claude", "sh":
 		return local(args)
 	case "status":
@@ -51,9 +43,6 @@ func Run(args []string) error {
 	}
 	if args[0] == "aws" {
 		return proxy.Client(ipc.ClientDir(), args[1:], os.Stdout)
-	}
-	if args[0] == "observe" {
-		return observe.Run(args[1:], os.Stdout)
 	}
 	if args[0] == "shell-init" {
 		if len(args) != 2 || args[1] != "--local" {

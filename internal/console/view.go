@@ -121,7 +121,7 @@ func (c *Console) draw(screen tcell.Screen) {
 		return
 	}
 	v.put(2, 1, 10, v.active, "  PERMIT  ")
-	accessView := slices.Contains([]string{accessPage, accessRules, consentPage, pickPage, formPage}, c.page)
+	accessView := slices.Contains([]string{accessPage, accessRules, consentPage, clusterPage}, c.page)
 	if accessView || c.page == launch {
 		v.put(14, 1, v.w-30, v.accent, c.page)
 	} else {
@@ -149,7 +149,7 @@ func (c *Console) draw(screen tcell.Screen) {
 	footer := "Esc back"
 	step := v.h - 10
 	switch c.page {
-	case accessPage, accessRules, consentPage, pickPage, formPage:
+	case accessPage, accessRules, consentPage, clusterPage:
 		footer = c.drawAccess(v)
 	case reuse:
 		d := c.saved[c.pos]

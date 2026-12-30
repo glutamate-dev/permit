@@ -12,8 +12,8 @@ import (
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
-// The host binds a source of grants and a set of clients for the session.
-// A request can select an operation, never a new grant or executor.
+// The host binds a source of access and a set of clients for the session.
+// A request can select an operation, never new access or an executor.
 type binding struct {
 	ctx     context.Context
 	load    func() access.Grants
@@ -42,7 +42,7 @@ func (b binding) handle(args []string, j *audit.Journal) ([]byte, error) {
 		return json.Marshal(rules)
 	}
 	if len(args) > 1 && args[0] == "explain" {
-		return json.Marshal(access.Explain(g.Preview(args[1:], "session")))
+		return json.Marshal(access.Explain(g.Compile(args[1:], "session")))
 	}
 	if _, err := j.Authorize(rules); err != nil {
 		return nil, err
@@ -79,12 +79,6 @@ func (c call) dispatch(t *audit.Trace, out *audit.Outcome) ([]byte, error) {
 			return nil, err
 		}
 		return client.readAWS(*c.AWS, t, out)
-	case c.Kube != nil:
-		return c.readKube(t, out)
-	case c.Query != nil:
-		return c.readDatabase(t, out)
-	case c.Git != nil:
-		return c.runGit(t, out)
 	case c.queue != nil:
 		return c.runChange(t, out)
 	}

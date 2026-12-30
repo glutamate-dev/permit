@@ -4,7 +4,6 @@ import "time"
 
 // This bounds observation of a specific accepted write. It never grants
 // permission, expires a review, retries a write, or proves rollout failure.
-// Leave room for Kubernetes to report a default 600s progress deadline.
 const ReadinessTimeout = 12 * time.Minute
 
 const ReadinessInterval = 5 * time.Second

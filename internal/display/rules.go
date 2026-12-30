@@ -28,18 +28,6 @@ func Scope(w io.Writer, s policy.Scope) {
 	if s.Preset != "" {
 		fmt.Fprint(w, " · ", s.Preset)
 	}
-	if s.Grant != "" {
-		fmt.Fprint(w, " · grant ", s.Grant)
-	}
-	if s.Namespace != "" {
-		fmt.Fprint(w, " · namespace ", s.Namespace)
-	}
-	if s.Database != "" {
-		fmt.Fprint(w, " · database ", s.Database)
-	}
-	if s.Remote != "" {
-		fmt.Fprint(w, " · remote ", s.Remote)
-	}
 	fmt.Fprintln(w)
 }
 

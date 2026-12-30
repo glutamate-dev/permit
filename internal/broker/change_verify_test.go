@@ -19,7 +19,7 @@ import (
 func TestChangeLiveSessionReview(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
-	r := f.request(t, "propose", "kube api replicas=3")
+	r := f.request(t, "propose", "ecs api desired=3")
 	p := q.entries[0].plan
 	data, err := json.Marshal(p)
 	if err != nil || bytes.Contains(data, []byte("Expires")) || p.Schema != changes.PlanSchema || !p.Valid() {
@@ -53,7 +53,7 @@ func TestChangeLiveSessionReview(t *testing.T) {
 	}
 	pruneReviews(q.home)
 	for _, kind := range []string{"change", "decision"} {
-		if names, err := settings.GrantNames(q.home, kind); err != nil || len(names) != 0 {
+		if names, err := settings.ReviewIDs(q.home, kind); err != nil || len(names) != 0 {
 			t.Fatal(kind, names, err)
 		}
 	}
@@ -62,11 +62,11 @@ func TestChangeLiveSessionReview(t *testing.T) {
 func TestChangeScaleToZeroReview(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
-	r := f.request(t, "propose", "kube api replicas=0\necs worker desired=0")
+	r := f.request(t, "propose", "ecs api desired=0\necs worker desired=0")
 	approve := "approve " + r.ID[len(r.ID)-6:] + "\n"
-	for _, input := range []string{"", "\n", "yes\n", "scale-to-zero ecs worker\n", "scale-to-zero kube api\n", "scale-to-zero kube api\nscale-to-zero kube api\n", "scale-to-zero kube api\nscale-to-zero ecs worker"} {
+	for _, input := range []string{"", "\n", "yes\n", "scale-to-zero ecs worker\n", "scale-to-zero ecs api\n", "scale-to-zero ecs api\nscale-to-zero ecs api\n", "scale-to-zero ecs api\nscale-to-zero ecs worker"} {
 		var out bytes.Buffer
-		if err := reviewChange(q.home, r.ID, strings.NewReader(approve+input), &out); err == nil || !strings.Contains(out.String(), "scale-to-zero kube api") {
+		if err := reviewChange(q.home, r.ID, strings.NewReader(approve+input), &out); err == nil || !strings.Contains(out.String(), "scale-to-zero ecs api") {
 			t.Fatalf("incomplete confirmation %q: %v %s", input, err, out.String())
 		}
 		q.poll(context.Background())
@@ -74,7 +74,7 @@ func TestChangeScaleToZeroReview(t *testing.T) {
 			t.Fatal(f.writes)
 		}
 	}
-	if err := reviewChange(q.home, r.ID, strings.NewReader(approve+"scale-to-zero kube api\nscale-to-zero ecs worker\n"), io.Discard); err != nil {
+	if err := reviewChange(q.home, r.ID, strings.NewReader(approve+"scale-to-zero ecs api\nscale-to-zero ecs worker\n"), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	q.poll(context.Background())
@@ -87,8 +87,8 @@ func TestChangeRecoveryToZeroReview(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
 	inspect := q.inspect
-	q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
-		x, err := inspect(s, at)
+	q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+		x, err := inspect(s)
 		x.Preview.Before = 0
 		return x, err
 	}
@@ -119,8 +119,8 @@ func TestChangeVerificationOrder(t *testing.T) {
 	q.interval = time.Millisecond
 	inspect := q.inspect
 	checks := 0
-	q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
-		x, err := inspect(s, at)
+	q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+		x, err := inspect(s)
 		if s.Name == "api" {
 			x.Observe = func(context.Context) changes.WorkloadState {
 				checks++
@@ -140,7 +140,7 @@ func TestChangeVerificationOrder(t *testing.T) {
 	decideForTest(t, q, r.ID, "approve")
 	q.poll(context.Background())
 	got := f.request(t, "status", r.ID)
-	if checks != 2 || got.State != "applied" || !slices.Equal(f.writes, []string{"kube api", "ecs worker"}) {
+	if checks != 2 || got.State != "applied" || !slices.Equal(f.writes, []string{"ecs api", "ecs worker"}) {
 		t.Fatal(checks, got, f.writes)
 	}
 }
@@ -161,14 +161,14 @@ func TestChangeVerificationFailure(t *testing.T) {
 			q := f.q
 			q.interval, q.timeout = time.Millisecond, 50*time.Millisecond
 			inspect := q.inspect
-			q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
-				x, err := inspect(s, at)
+			q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+				x, err := inspect(s)
 				if s.Name == "worker" {
 					x.Observe = func(context.Context) changes.WorkloadState { return tc.state }
 				}
 				return x, err
 			}
-			r := f.request(t, "propose", mixedRelease+"\nkube queue replicas=4")
+			r := f.request(t, "propose", mixedRelease+"\necs queue desired=4")
 			decideForTest(t, q, r.ID, "approve")
 			q.poll(context.Background())
 			got := f.request(t, "status", r.ID)
@@ -184,7 +184,7 @@ func TestChangeVerificationFailure(t *testing.T) {
 			}
 			info := report.Sessions[0]
 			if tc.state == changes.RolloutFailed {
-				if got.State != "rolled_back" || !slices.Equal(f.restored, []string{"ecs worker", "kube api"}) || info.Writes != 4 || info.Restores != 2 {
+				if got.State != "rolled_back" || !slices.Equal(f.restored, []string{"ecs worker", "ecs api"}) || info.Writes != 4 || info.Restores != 2 {
 					t.Fatal(got, f.restored, info)
 				}
 				return
@@ -210,13 +210,13 @@ func TestChangeRecoveryVerificationFailure(t *testing.T) {
 			q := f.q
 			q.interval, q.timeout = time.Millisecond, 50*time.Millisecond
 			restore := q.restore
-			q.restore = func(r changes.Restoration, at time.Time) (changes.Prepared, error) {
-				x, err := restore(r, at)
+			q.restore = func(r changes.Restoration) (changes.Prepared, error) {
+				x, err := restore(r)
 				x.Observe = func(context.Context) changes.WorkloadState { return state }
 				return x, err
 			}
 			f.deny = "queue"
-			r := f.request(t, "propose", mixedRelease+"\nkube queue replicas=4")
+			r := f.request(t, "propose", mixedRelease+"\necs queue desired=4")
 			decideForTest(t, q, r.ID, "approve")
 			q.poll(context.Background())
 			got := f.request(t, "status", r.ID)
@@ -240,7 +240,7 @@ func TestChangeInterruptedVerification(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			f := newChangeFixture(t)
 			q := f.q
-			r := f.request(t, "propose", "kube api replicas=3")
+			r := f.request(t, "propose", "ecs api desired=3")
 			e := q.entries[0]
 			if err := retainRecovery(q.home, e.plan); err != nil {
 				t.Fatal(err)
@@ -279,7 +279,7 @@ func TestChangeInterruptedVerification(t *testing.T) {
 
 func TestChangeRejectsUnknownRecoverySchema(t *testing.T) {
 	f := newChangeFixture(t)
-	f.request(t, "propose", "kube api replicas=3")
+	f.request(t, "propose", "ecs api desired=3")
 	original := f.q.entries[0].plan
 	for _, edit := range []func(*changes.Plan){
 		func(p *changes.Plan) { p.Schema = 0 },
@@ -305,17 +305,17 @@ func TestChangeVerificationRecordingFailure(t *testing.T) {
 	f := newChangeFixture(t)
 	q := f.q
 	inspect := q.inspect
-	q.inspect = func(s changes.Spec, created time.Time) (changes.Prepared, error) {
-		x, err := inspect(s, created)
+	q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+		x, err := inspect(s)
 		x.Observe = func(context.Context) changes.WorkloadState { return changes.RolloutFailed }
 		return x, err
 	}
 	restore := q.restore
-	q.restore = func(r changes.Restoration, created time.Time) (changes.Prepared, error) {
+	q.restore = func(r changes.Restoration) (changes.Prepared, error) {
 		q.j.File.Close()
-		return restore(r, created)
+		return restore(r)
 	}
-	r := f.request(t, "propose", "kube api replicas=3")
+	r := f.request(t, "propose", "ecs api desired=3")
 	decideForTest(t, q, r.ID, "approve")
 	q.poll(context.Background())
 	e := q.entries[0]
@@ -332,8 +332,8 @@ func TestChangeFailureRecheck(t *testing.T) {
 			inspect, restore := q.inspect, q.restore
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
-				x, err := inspect(s, at)
+			q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+				x, err := inspect(s)
 				if s.Name == "worker" {
 					x.Observe = func(context.Context) changes.WorkloadState {
 						if mode == "session closed" {
@@ -344,14 +344,14 @@ func TestChangeFailureRecheck(t *testing.T) {
 				}
 				return x, err
 			}
-			q.restore = func(r changes.Restoration, at time.Time) (changes.Prepared, error) {
+			q.restore = func(r changes.Restoration) (changes.Prepared, error) {
 				if !r.RequireFailure || r.Original.Spec.Name != "worker" {
 					t.Fatal("unsafe automatic recovery")
 				}
 				if mode == "lost access" {
 					return changes.Prepared{}, changes.ErrChangeState
 				}
-				x, err := restore(r, at)
+				x, err := restore(r)
 				x.Apply = func() error { return changes.ErrDrift }
 				return x, err
 			}

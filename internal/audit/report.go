@@ -69,15 +69,12 @@ func (i SessionInfo) valid() bool {
 	if !aws.NamePattern.MatchString(i.Project) {
 		return false
 	}
-	aws := len(i.Account) == 4 && aws.AccountID.MatchString("00000000"+i.Account) && len(i.Region) <= 64 && aws.RegionName.MatchString(i.Region)
-	local := i.Account == "" && i.Region == ""
+	scoped := len(i.Account) == 4 && aws.AccountID.MatchString("00000000"+i.Account) && len(i.Region) <= 64 && aws.RegionName.MatchString(i.Region)
 	switch i.Provider {
-	case "kubectl", "git":
-		return local && slices.Contains(policy.Launchers, i.Agent)
-	case "session", "changes", "mysql", "redshift":
-		return (local || aws) && slices.Contains(policy.Launchers, i.Agent)
+	case "session":
+		return (scoped || i.Account == "" && i.Region == "") && slices.Contains(policy.Launchers, i.Agent)
 	case "":
-		return aws && (slices.Contains(policy.Launchers, i.Agent) || i.Agent == "console" || i.Agent == "inspect")
+		return scoped && (slices.Contains(policy.Launchers, i.Agent) || i.Agent == "console" || i.Agent == "inspect")
 	}
 	return false
 }
@@ -148,8 +145,7 @@ func Quantity(n int, noun string) string {
 func scopeText(scope policy.Scope) string {
 	var out strings.Builder
 	for _, field := range []struct{ label, value string }{
-		{"preset", scope.Preset}, {"cluster", scope.Cluster}, {"grant", scope.Grant},
-		{"namespace", scope.Namespace}, {"database", scope.Database}, {"remote", scope.Remote},
+		{"preset", scope.Preset}, {"cluster", scope.Cluster},
 	} {
 		if field.value != "" {
 			fmt.Fprintf(&out, " · %s %s", field.label, field.value)
@@ -159,19 +155,15 @@ func scopeText(scope policy.Scope) string {
 }
 
 // Name what a session could reach when it started.
-func (e *Effective) providers() string {
-	var names []string
-	for _, p := range []struct{ prefix, label string }{
-		{"aws.", "AWS"}, {"kube.", "Kubernetes"}, {"mysql.", "MySQL"}, {"redshift.", "Redshift"}, {"git.", "Git"}, {"changes.propose", "Proposals"},
-	} {
-		if slices.ContainsFunc(e.Rules, func(r policy.Ref) bool { return strings.HasPrefix(r.ID, p.prefix) }) {
-			names = append(names, p.label)
-		}
-	}
-	if len(names) == 0 {
+func (i SessionInfo) reach() string {
+	if i.Account == "" {
 		return "No access"
 	}
-	return strings.Join(names, " + ")
+	text := "…" + i.Account + " " + i.Region
+	if i.Effective != nil && slices.ContainsFunc(i.Effective.Rules, func(r policy.Ref) bool { return r.ID == "changes.propose" }) {
+		text += " with proposals"
+	}
+	return text
 }
 
 func (r Report) Text() string {
@@ -190,24 +182,9 @@ func (r Report) Text() string {
 	}
 	labels := map[string]string{"sh": "Zsh", "codex": "Codex", "claude": "Claude Code", "inspect": "Inspect", "console": "Console"}
 	for _, s := range r.Sessions {
-		mode := "…" + s.Account + " " + s.Region
-		if s.Provider == "mysql" || s.Provider == "redshift" {
-			mode = s.Provider + " · " + mode
-		} else if s.Provider == "kubectl" {
-			mode = "Kubernetes"
-		} else if s.Provider == "git" {
-			mode = "Git"
-		} else if s.Provider == "session" {
-			mode = s.Effective.providers()
-		} else if s.Provider == "changes" {
-			mode = "Change sets"
-			if s.Account != "" {
-				mode += " · …" + s.Account + " " + s.Region
-			}
-		}
-		fmt.Fprintf(&out, "\n%s  %s · %s · %s · %s\n", s.Last.Format("02 Jan 15:04"), labels[s.Agent], s.Project, mode, s.State)
+		fmt.Fprintf(&out, "\n%s  %s · %s · %s · %s\n", s.Last.Format("02 Jan 15:04"), labels[s.Agent], s.Project, s.reach(), s.State)
 		fmt.Fprintf(&out, "  %s · %d blocked", Quantity(s.Reads, "read"), s.Blocked)
-		if s.Provider == "changes" || s.Provider == "git" || s.Writes > 0 {
+		if s.Writes > 0 {
 			fmt.Fprintf(&out, " · %s accepted", Quantity(s.Writes, "write"))
 			if s.Restores > 0 {
 				fmt.Fprintf(&out, " including %s", Quantity(s.Restores, "restore"))

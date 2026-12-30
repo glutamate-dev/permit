@@ -2,7 +2,7 @@ package policy
 
 import "errors"
 
-var ErrGrant = errors.New("expected a private, valid grant. Check the name and permissions")
+var ErrApproval = errors.New("expected a private, valid approval. Check the saved files and their permissions")
 
 // Hints are made only from static text and recognized catalog names. Neither
 // rejected arguments nor the host CLI's stderr belong in agent feedback.

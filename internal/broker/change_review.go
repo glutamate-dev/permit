@@ -42,15 +42,12 @@ func reviewActive(home string, p changes.Plan) (bool, error) {
 
 func pruneReviews(home string) {
 	for _, kind := range []string{"change", "decision"} {
-		ids, err := settings.GrantNames(home, kind)
+		ids, err := settings.ReviewIDs(home, kind)
 		if err != nil {
 			continue
 		}
 		for _, id := range ids {
-			if !changes.IDPattern.MatchString(id) {
-				continue
-			}
-			path, err := settings.GrantFile(home, kind, id)
+			path, err := settings.ReviewFile(home, kind, id)
 			if err != nil {
 				continue
 			}
@@ -63,7 +60,7 @@ func pruneReviews(home string) {
 					continue
 				}
 			} else {
-				plan, err := settings.GrantFile(home, "change", id)
+				plan, err := settings.ReviewFile(home, "change", id)
 				if err != nil {
 					continue
 				}
@@ -89,7 +86,7 @@ func pendingReview(home, id string) (changes.Plan, error) {
 	if active, err := reviewActive(home, p); err != nil || !active {
 		return changes.Plan{}, errReview
 	}
-	path, err := settings.GrantFile(home, "decision", id)
+	path, err := settings.ReviewFile(home, "decision", id)
 	if err != nil {
 		return changes.Plan{}, errReview
 	}
@@ -100,7 +97,7 @@ func pendingReview(home, id string) (changes.Plan, error) {
 }
 
 func listChanges(w io.Writer, home string) error {
-	ids, err := settings.GrantNames(home, "change")
+	ids, err := settings.ReviewIDs(home, "change")
 	if err != nil {
 		return err
 	}

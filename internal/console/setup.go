@@ -193,10 +193,6 @@ func (c *Console) saveScope(draft aws.Scope) {
 	c.events = nil
 	if c.access.returning {
 		c.access.returning = false
-		aws, _ := settings.LookupCapability("aws")
-		if c.access.want.Needs != "aws" {
-			c.access.want, c.access.choice = aws, settings.Choice{}
-		}
 		c.switchOn()
 		return
 	}

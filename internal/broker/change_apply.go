@@ -5,19 +5,18 @@ import (
 	"errors"
 
 	"github.com/glutamate-dev/permit/internal/broker/internal/awscli"
-	"github.com/glutamate-dev/permit/internal/broker/internal/kubectl"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
 func (q *changeQueue) recheck(e *queuedChange, index int) (changes.Prepared, error) {
 	want := e.plan.Steps[index]
-	actual, err := e.target.inspect(want.Spec, e.plan.Created)
+	actual, err := e.target.inspect(want.Spec)
 	if err != nil {
-		// The same operation already passed inspection. A changed family,
-		// image repository or login is drift. An unreadable target is not
-		// evidence that any of those preconditions changed.
-		if errors.Is(err, changes.ErrNoEffect) || errors.Is(err, awscli.ErrRoleChanged) || errors.Is(err, kubectl.ErrChanged) || policy.Code(err) == "scope" {
+		// The same operation already passed inspection. A changed family
+		// or login is drift. An unreadable target is not evidence that any of
+		// those preconditions changed.
+		if errors.Is(err, changes.ErrNoEffect) || errors.Is(err, awscli.ErrRoleChanged) || policy.Code(err) == "scope" {
 			return changes.Prepared{}, changes.ErrDrift
 		}
 		return changes.Prepared{}, err
@@ -51,7 +50,7 @@ func (q *changeQueue) apply(ctx context.Context, e *queuedChange) {
 	stop := func(i int, reason string) {
 		if i > 0 {
 			if changes.AutomaticRecovery(reason) && ctx.Err() == nil {
-				reason = q.rollback(ctx, e, e.plan.Created, nil)
+				reason = q.rollback(ctx, e, nil)
 			} else {
 				reason = "partial"
 			}
@@ -105,7 +104,7 @@ func (q *changeQueue) apply(ctx context.Context, e *queuedChange) {
 		}
 		if result := q.verify(ctx, step, outcome.Accepted); result != changes.Ready {
 			if q.update(e, i, string(result)) == nil && changes.AutomaticRecovery(string(result)) && ctx.Err() == nil {
-				q.finish(e, q.rollback(ctx, e, e.plan.Created, nil), "")
+				q.finish(e, q.rollback(ctx, e, nil), "")
 			} else {
 				q.finish(e, "unconfirmed", "")
 			}

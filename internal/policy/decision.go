@@ -79,13 +79,13 @@ func (d Decision) Valid() bool {
 	return false
 }
 
-// Resolve applies the selected grant after request validation. There is
-// deliberately no default grant when an operation is missing.
+// Resolve applies the effective rules after request validation. There is
+// deliberately no default when an operation is missing.
 func (s Snapshot) Resolve(id, action, reason string, err error) Decision {
 	rule, ok := s.Lookup(id)
 	if !ok || rule.Action != action || (rule.Effect != Allow && rule.Effect != Review) {
 		if err == nil {
-			err = ScopeError("Operation outside the selected grant")
+			err = ScopeError("Operation outside the permitted scope")
 		}
 		rule.Ref = Builtin(id, 1)
 		if !rule.Ref.Valid() {
@@ -106,10 +106,10 @@ func (s Snapshot) Resolve(id, action, reason string, err error) Decision {
 }
 
 func (s Scope) Valid() bool {
-	if s.Source != "session" && s.Source != "checkout" && s.Source != "hypothetical" && s.Source != "grant" {
+	if s.Source != "session" && s.Source != "checkout" && s.Source != "hypothetical" {
 		return false
 	}
-	for _, v := range []string{s.Preset, s.Grant, s.Region, s.Cluster, s.Account, s.Namespace, s.Database, s.Remote} {
+	for _, v := range []string{s.Preset, s.Region, s.Cluster, s.Account} {
 		if len(v) > 255 || strings.IndexFunc(v, func(r rune) bool { return r < 32 || r > 126 }) != -1 {
 			return false
 		}

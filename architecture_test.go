@@ -15,15 +15,11 @@ import (
 func TestPermissionDependencies(t *testing.T) {
 	const project = "github.com/glutamate-dev/permit/internal/"
 	dependencies := map[string][]string{
-		"policy":          nil,
-		"aws":             {"policy"},
-		"kube":            {"policy"},
-		"git":             {"policy"},
-		"database":        {"aws", "policy"},
-		"changes":         {"aws", "kube", "policy"},
-		"aws/ecs":         {"aws", "changes", "policy"},
-		"kube/deployment": {"kube", "changes", "policy"},
-		"access":          {"aws", "changes", "database", "git", "kube", "policy"},
+		"policy":  nil,
+		"aws":     {"policy"},
+		"changes": {"aws", "policy"},
+		"aws/ecs": {"aws", "changes", "policy"},
+		"access":  {"aws", "changes", "policy"},
 	}
 	for pkg, allowed := range dependencies {
 		t.Run(pkg, func(t *testing.T) {
@@ -48,7 +44,7 @@ func TestPermissionDependencies(t *testing.T) {
 						t.Errorf("%s imports %s outside its decision dependencies", name, dep)
 					}
 					switch path {
-					case "os", "os/exec", "syscall", "net", "net/http", "database/sql":
+					case "os", "os/exec", "syscall", "net", "net/http":
 						t.Errorf("%s imports %s, move host I/O to the broker", name, path)
 					}
 				}

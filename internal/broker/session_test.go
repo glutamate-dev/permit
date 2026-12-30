@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/glutamate-dev/permit/internal/access"
 	"github.com/glutamate-dev/permit/internal/audit"
-	"github.com/glutamate-dev/permit/internal/broker/internal/kubectl"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/policy"
 	"github.com/glutamate-dev/permit/internal/settings"
@@ -22,57 +20,55 @@ import (
 )
 
 // sessionFixture is a real session on real saved switches. Only the host
-// CLIs behind it are replaced.
+// CLI behind it is replaced.
 type sessionFixture struct {
-	*gitFixture
-	q      *changeQueue
-	c      *clients
-	writes int
+	t               *testing.T
+	home, workspace string
+	j               *audit.Journal
+	q               *changeQueue
+	c               *clients
+	read            func(...string) ([]byte, error)
+	writes          int
 }
 
 func newSessionFixture(t *testing.T, on ...string) *sessionFixture {
 	t.Helper()
-	f := &sessionFixture{gitFixture: newGitFixture(t, false)}
+	f := &sessionFixture{t: t, home: testfixture.PhysicalDir(t), workspace: testfixture.PhysicalDir(t)}
 	s := testfixture.Scope
-	s.RoleID = "AROA12345678901234567"
+	s.RoleID = changeRole
 	if _, err := settings.Checkout(f.home, f.workspace, &s); err != nil {
 		t.Fatal(err)
 	}
-	k := testfixture.Kube(f.home)
-	db := testfixture.Redshift(t)
-	if err := errors.Join(settings.SaveKube(f.home, k), settings.SaveDatabase(f.home, db)); err != nil {
-		t.Fatal(err)
+	f.off("aws")
+	if len(on) > 0 {
+		f.on(on...)
 	}
-	f.on(append([]string{"aws"}, on...)...)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	saved, err := settings.LoadKube(f.home, k.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := func(args ...string) ([]byte, error) {
+	f.read = func(args ...string) ([]byte, error) {
 		if args[0] == "sts" {
-			return []byte(testfixture.STS), nil
+			return []byte(`{"Account":"000000000000","Arn":"arn:aws:sts::000000000000:assumed-role/Analyst/session","UserId":"` + changeRole + `:session"}`), nil
 		}
 		return testfixture.Read(args...)
 	}
-	b := AWS{s, read}
-	f.c = &clients{ctx: ctx, home: f.home, cwd: f.workspace, exchange: f.s.exchange, aws: fixedAWS(&b),
-		kube: &kubectl.Session{Grant: saved, Home: f.home, Read: func(context.Context, string) ([]byte, error) { return []byte(testfixture.Pod), nil }}}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	f.c = &clients{ctx: ctx, home: f.home, aws: fixedAWS(&AWS{s, func(args ...string) ([]byte, error) { return f.read(args...) }})}
 	load := func() access.Grants { return settings.LoadAccess(f.home, f.workspace) }
-	if f.j, err = audit.OpenSession(f.home, f.workspace, audit.SessionInfo{Provider: "session", Agent: "sh", Effective: audit.Evidence(load().Rules("session"))}); err != nil {
+	info := audit.SessionInfo{Provider: "session", Agent: "sh", Effective: audit.Evidence(load().Rules("session"))}
+	if len(on) > 0 {
+		info.Account, info.Region = s.Account[8:], s.Region
+	}
+	var err error
+	if f.j, err = audit.OpenSession(f.home, f.workspace, info); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { f.j.File.Close() })
-	f.q = connect(f.c, "sh", load, f.j)
-	f.handle = f.q.handle
+	f.q = connect(f.c, f.workspace, "sh", load, f.j)
 	return f
 }
 
 func (f *sessionFixture) on(ids ...string) {
 	f.t.Helper()
-	if err := settings.SwitchOn(f.home, f.workspace, ids, settings.Choice{}); err != nil {
+	if err := settings.SwitchOn(f.home, f.workspace, ids, ""); err != nil {
 		f.t.Fatal(ids, err)
 	}
 }
@@ -86,7 +82,7 @@ func (f *sessionFixture) off(ids ...string) {
 
 func (f *sessionFixture) ask(line string) error {
 	f.t.Helper()
-	_, err := f.handle(strings.Fields(line), f.j)
+	_, err := f.q.handle(strings.Fields(line), f.j)
 	return err
 }
 
@@ -94,20 +90,14 @@ func (f *sessionFixture) ask(line string) error {
 func (f *sessionFixture) propose(text string) changes.Receipt {
 	f.t.Helper()
 	g := settings.LoadAccess(f.home, f.workspace)
-	g.ChangeStatus = f.q.used()
-	call := call{binding: binding{ctx: f.c.ctx, clients: f.c, queue: f.q}, grants: g}
-	if err := call.aimQueue(); err != nil {
+	if err := (call{binding: binding{ctx: f.c.ctx, clients: f.c, queue: f.q}, grants: g}).aimQueue(); err != nil {
 		f.t.Fatal(err)
 	}
-	f.q.inspect = func(s changes.Spec, _ time.Time) (changes.Prepared, error) {
-		step := changes.Preview{Spec: s, Before: 2, State: changes.Digest(s.Name), Target: changes.Digest(s)}
-		if s.Platform == "ecs" {
-			step.Current, step.Primary = "worker:6", changes.Digest("old")
-		}
-		return changes.Prepared{Preview: step, Accepted: func() string { return changes.Digest(s) },
+	f.q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+		return changes.Prepared{Preview: testPreview(s), Accepted: func() string { return changes.Digest(s) },
 			Observe: func(context.Context) changes.WorkloadState { return changes.Ready }, Apply: func() error { f.writes++; return nil }}, nil
 	}
-	raw, err := f.handle([]string{"changes", "propose", text}, f.j)
+	raw, err := f.q.handle([]string{"changes", "propose", text}, f.j)
 	var r changes.Receipt
 	if err != nil || json.Unmarshal(raw, &r) != nil || r.State != "pending" {
 		f.t.Fatal(err, string(raw))
@@ -115,31 +105,17 @@ func (f *sessionFixture) propose(text string) changes.Receipt {
 	return r
 }
 
-func TestOneSessionServesEveryProvider(t *testing.T) {
-	f := newSessionFixture(t, "kube", "redshift", "git", "changes.kube", "changes.ecs")
-	for _, line := range []string{"aws ecs list-clusters", "kubectl get pods/api-1", "redshift scope"} {
+func TestOneSessionServesReadsAndProposals(t *testing.T) {
+	f := newSessionFixture(t, "changes.ecs")
+	for _, line := range []string{"aws ecs list-clusters", "aws ecs describe-services --cluster demo --services api", "changes scope"} {
 		if err := f.ask(line); err != nil {
 			t.Fatal(line, err)
 		}
 	}
-	// The AWS service and the database provider share a name. Both reach
-	// their own client.
-	if err := f.ask("aws redshift describe-clusters"); err == nil || errors.Is(err, policy.ErrDenied) {
-		t.Fatal(err)
+	if err := f.ask("aws ecs update-service --cluster demo --service api --desired-count 3"); !errors.Is(err, policy.ErrDenied) {
+		t.Fatal("direct write", err)
 	}
-	if _, err := f.handle([]string{"redshift", "query", "select count(*) from reports.orders"}, f.j); err == nil || errors.Is(err, policy.ErrDenied) {
-		t.Fatal("query was not dispatched", err)
-	}
-	if err := f.ask("kubectl logs api-1"); !errors.Is(err, policy.ErrDenied) {
-		t.Fatal("logs need their own switch", err)
-	}
-	f.git(f.workspace, "switch", "-qc", "agent/topic")
-	f.commit("topic")
-	f.mustClient("push", "origin", "HEAD")
-	if f.tip("agent/topic") == "" {
-		t.Fatal("push did not arrive")
-	}
-	r := f.propose("kube api replicas=3\necs worker restart")
+	r := f.propose("ecs api desired=3\necs worker restart")
 	decideForTest(t, f.q, r.ID, "approve")
 	f.q.poll(context.Background())
 	if got, err := f.q.receipt(r.ID); err != nil || got.State != "applied" || f.writes != 2 {
@@ -149,11 +125,7 @@ func TestOneSessionServesEveryProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := testfixture.Sessions(t, f.home)
-	i := len(report.Sessions) - 1
-	for i >= 0 && report.Sessions[i].Provider != "session" {
-		i--
-	}
-	if i < 0 || report.Sessions[i].Blocked != 1 || report.Sessions[i].Writes < 2 || !strings.Contains(report.Text(), "AWS + Kubernetes + Redshift + Git + Proposals") {
+	if len(report.Sessions) != 1 || report.Sessions[0].Blocked != 1 || report.Sessions[0].Writes != 2 || !strings.Contains(report.Text(), "…0000 eu-central-1 with proposals") {
 		t.Fatal(report.Text())
 	}
 	// The recorded plan is recoverable without the session.
@@ -169,25 +141,25 @@ func TestOneSessionServesEveryProvider(t *testing.T) {
 
 func TestSwitchesApplyToRunningSession(t *testing.T) {
 	f := newSessionFixture(t)
-	const get = "kubectl get pods/api-1"
-	err := f.ask(get)
+	const list = "aws ecs list-clusters"
+	err := f.ask(list)
 	if !errors.Is(err, policy.ErrDenied) || !strings.Contains(err.Error(), "permit access") || f.j.TakeAccessChange() {
 		t.Fatal(err)
 	}
-	f.on("kube")
-	if err := f.ask(get); err != nil || !f.j.TakeAccessChange() || f.j.TakeAccessChange() {
+	f.on("aws")
+	if err := f.ask(list); err != nil || !f.j.TakeAccessChange() || f.j.TakeAccessChange() {
 		t.Fatal("missing one notice after access changed", err)
 	}
-	f.off("aws.ecs.list-clusters")
-	if err := f.ask("aws ecs list-clusters"); policy.Code(err) != "scope" || !strings.Contains(err.Error(), "disabled by the operator") {
+	f.off("aws.ecs.list-services")
+	if err := f.ask("aws ecs list-services --cluster demo"); policy.Code(err) != "scope" || !strings.Contains(err.Error(), "disabled by the operator") {
 		t.Fatal(err)
 	}
-	f.off("kube")
-	if err := f.ask(get); !errors.Is(err, policy.ErrDenied) {
+	f.off("aws")
+	if err := f.ask(list); !errors.Is(err, policy.ErrDenied) {
 		t.Fatal(err)
 	}
-	f.on("kube")
-	if err := f.ask(get); err != nil {
+	f.on("aws")
+	if err := f.ask(list); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.j.Close(false); err != nil {
@@ -198,7 +170,7 @@ func TestSwitchesApplyToRunningSession(t *testing.T) {
 		t.Fatal(err, string(raw))
 	}
 	report, err := audit.ReadActivity(f.home, time.Now().Add(-time.Hour), true)
-	if err != nil || strings.Count(report.Text(), "access changed") != 4 {
+	if err != nil || strings.Count(report.Text(), "access changed") != 4 || !strings.Contains(report.Text(), "allow ecs list-clusters") {
 		t.Fatal(err, report.Text())
 	}
 	// A decision must match the rules in force at that point, not any other.
@@ -207,29 +179,29 @@ func TestSwitchesApplyToRunningSession(t *testing.T) {
 	if err := os.WriteFile(f.j.File.Name(), bytes.Join(events, nil), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if report, err := audit.ReadActivity(f.home, time.Now().Add(-time.Hour), true); err == nil && strings.Contains(report.Text(), "kube get") {
+	if report, err := audit.ReadActivity(f.home, time.Now().Add(-time.Hour), true); err == nil && strings.Contains(report.Text(), "allow ecs list-clusters") {
 		t.Fatal("accepted decisions without their access change", report.Text())
 	}
 }
 
 func TestAccessChangeMustBeRecorded(t *testing.T) {
 	f := newSessionFixture(t)
-	f.on("kube")
+	f.on("aws")
 	if err := f.j.File.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.c.kube.Read = func(context.Context, string) ([]byte, error) { t.Error("read without a record"); return nil, nil }
-	if err := f.ask("kubectl get pods/api-1"); !errors.Is(err, audit.ErrHistory) {
+	f.read = func(...string) ([]byte, error) { t.Error("read without a record"); return nil, nil }
+	if err := f.ask("aws ecs list-clusters"); !errors.Is(err, audit.ErrHistory) {
 		t.Fatal(err)
 	}
 }
 
 func TestProposalsOffCancelsOnlyPending(t *testing.T) {
-	f := newSessionFixture(t, "changes.kube")
-	pending := f.propose("kube api replicas=3")
+	f := newSessionFixture(t, "changes.ecs")
+	pending := f.propose("ecs api desired=3")
 	// An approval that has not started yet also loses.
 	decideForTest(t, f.q, pending.ID, "approve")
-	f.off("changes.kube")
+	f.off("changes.ecs")
 	f.q.poll(context.Background())
 	if got, _ := f.q.receipt(pending.ID); got.State != "cancelled" || f.writes != 0 {
 		t.Fatal(got, f.writes)
@@ -237,19 +209,19 @@ func TestProposalsOffCancelsOnlyPending(t *testing.T) {
 	if err := f.ask("changes status " + pending.ID); err != nil {
 		t.Fatal("agent cannot learn the outcome", err)
 	}
-	if _, err := f.handle([]string{"changes", "propose", "kube api restart"}, f.j); !errors.Is(err, policy.ErrDenied) {
+	if _, err := f.q.handle([]string{"changes", "propose", "ecs api restart"}, f.j); !errors.Is(err, policy.ErrDenied) {
 		t.Fatal(err)
 	}
 
-	f.on("changes.kube")
-	started := f.propose("kube api replicas=4\nkube worker replicas=4")
-	apply := f.q.inspect
-	f.q.inspect = func(s changes.Spec, at time.Time) (changes.Prepared, error) {
-		x, err := apply(s, at)
+	f.on("changes.ecs")
+	started := f.propose("ecs api desired=4\necs worker desired=4")
+	inspect := f.q.inspect
+	f.q.inspect = func(s changes.Spec) (changes.Prepared, error) {
+		x, err := inspect(s)
 		run := x.Apply
 		x.Apply = func() error {
 			if s.Name == "api" {
-				f.off("changes.kube", "kube")
+				f.off("changes.ecs", "aws")
 			}
 			return run()
 		}
@@ -279,106 +251,13 @@ func TestUnrelatedSwitchKeepsPlanCurrent(t *testing.T) {
 	}
 }
 
-func TestPushStopsWhenSwitchedOffWhileSigning(t *testing.T) {
-	f := newSessionFixture(t, "git")
-	f.git(f.workspace, "switch", "-qc", "agent/topic")
-	f.commit("topic")
-	loads := 0
-	load := func() access.Grants {
-		// The first two loads authorize the client's lookup and the push.
-		if loads++; loads == 3 {
-			f.off("git.push")
-		}
-		return settings.LoadAccess(f.home, f.workspace)
-	}
-	f.handle = connect(f.c, "sh", load, f.j).handle
-	if _, err := f.client("push", "origin", "HEAD"); policy.Code(err) != "scope" || f.tip("agent/topic") != "" {
-		t.Fatal(err, loads)
-	}
-	if _, err := f.client("fetch"); err != nil {
-		t.Fatal("fetch has its own rule", err)
-	}
-}
-
-func TestLateKubeGrantNeedsProtectedFiles(t *testing.T) {
-	home, cwd := testfixture.PhysicalDir(t), testfixture.PhysicalDir(t)
-	config, _, calls := localKubeAPI(t, home)
-	g := testfixture.Kube(home)
-	g.ConfigFiles, g.Fingerprint = []string{config}, ""
-	ctx := context.Background()
-	k, err := kubectl.Open(ctx, home, cwd, g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The active kubeconfig is always protected. This one is not active.
-	t.Setenv("KUBECONFIG", "")
-	c := &clients{ctx: ctx, home: home, cwd: cwd, protected: grantPaths(ctx, home, cwd)}
-	if _, err := c.kubeFor(k.Grant); policy.Code(err) != "scope" || !strings.Contains(err.Error(), "new session") || calls.Load() != 0 {
-		t.Fatal(err)
-	}
-	// Once saved, the next session protects the files.
-	if err := settings.SaveKube(home, k.Grant); err != nil {
-		t.Fatal(err)
-	}
-	c.protected = grantPaths(ctx, home, cwd)
-	if _, err := c.kubeFor(k.Grant); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestBannerAndRisk(t *testing.T) {
-	f := newSessionFixture(t, "redshift")
-	load := func() access.Grants { return settings.LoadAccess(f.home, f.workspace) }
-	if CombinedRisk(load(), "codex") != "" || CombinedRisk(load(), "claude") == "" {
-		t.Fatal("database risk")
-	}
-	f.on("git")
-	if text := Banner(load(), "codex"); !strings.Contains(text, "Warning") || !strings.Contains(text, "redshift analytics") || !strings.Contains(text, "Git main") {
+func TestBannerStatesAccess(t *testing.T) {
+	f := newSessionFixture(t, "changes.ecs")
+	if text := Banner(settings.LoadAccess(f.home, f.workspace)); !strings.Contains(text, "AWS …0000 eu-central-1 · change proposals") {
 		t.Fatal(text)
 	}
-	f.off("git.push")
-	if CombinedRisk(load(), "codex") != "" {
-		t.Fatal("push is off")
-	}
-	if !strings.Contains(Banner(access.Grants{}, "sh"), "no access") {
-		t.Fatal("empty banner")
-	}
-	if err := SaveGrant("other", f.home, f.workspace, "x", nil, io.Discard); err == nil {
-		t.Fatal("unknown grant kind")
-	}
-}
-
-// testdata was written by the last build with separate change sessions.
-func TestRecoveryRecordFromChangeSession(t *testing.T) {
-	home := testfixture.PhysicalDir(t)
-	dir, err := audit.Dir(home, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := os.ReadDir("testdata")
-	if err != nil || len(files) != 2 {
-		t.Fatal(files, err)
-	}
-	var id string
-	for _, f := range files {
-		raw, err := os.ReadFile("testdata/" + f.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(dir+"/"+f.Name(), raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if m := audit.RecoveryName.FindStringSubmatch(f.Name()); m != nil {
-			id = m[2]
-		}
-	}
-	p, lock, err := lockRecovery(home, id)
-	if err != nil || p.AccessDigest != "" {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	e, err := recordedChange(dir+"/"+p.Session, p)
-	if err != nil || e.Receipt.State != "applied" || !e.Candidate(0, true) {
-		t.Fatal("old record is no longer recoverable", err)
+	f.off("aws")
+	if text := Banner(settings.LoadAccess(f.home, f.workspace)); !strings.Contains(text, "no access") {
+		t.Fatal(text)
 	}
 }

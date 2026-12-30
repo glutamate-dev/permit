@@ -18,7 +18,7 @@ func archivedJournal(t *testing.T) (string, *Journal, policy.Decision) {
 	home := t.TempDir()
 	rule := policy.Rule{Ref: policy.Builtin("old.read", 7), Action: "old read", Capability: "old.read", Effect: policy.Allow, Example: "read", Blocked: "write"}
 	s := policy.Effective(policy.Scope{Source: "session", Preset: "retired"}, rule)
-	j, err := OpenSession(home, "/tmp/example", SessionInfo{Agent: "sh", Provider: "kubectl", Effective: Evidence(s)})
+	j, err := OpenSession(home, "/tmp/example", SessionInfo{Agent: "sh", Provider: "session", Effective: Evidence(s)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestOpeningEvidenceIsFrozen(t *testing.T) {
 	s.Excluded = []string{"old.disabled"}
 	e := Evidence(s)
 	s.Excluded[0] = rule.ID
-	j, err := OpenSession(t.TempDir(), "/tmp/repo", SessionInfo{Agent: "sh", Provider: "git", Effective: e})
+	j, err := OpenSession(t.TempDir(), "/tmp/repo", SessionInfo{Agent: "sh", Provider: "session", Effective: e})
 	if err != nil {
 		t.Fatal(err)
 	}

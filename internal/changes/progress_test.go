@@ -16,7 +16,7 @@ const sampleSet = "cs-abcdefghijklmnop"
 func event(state string, step int) Event {
 	e := Event{ID: sampleSet, Digest: Digest("plan"), State: state, Step: step}
 	if step != 0 {
-		e.Target = []string{"ecs one", "kube two", "ecs three"}[step-1]
+		e.Target = []string{"ecs one", "ecs two", "ecs three"}[step-1]
 		e.Action = "scale"
 		if state == "waiting" {
 			e.Scale = &Scale{Before: 1, After: 2}
@@ -101,7 +101,7 @@ func TestPlanBindsZeroConfirmationAndStrategy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Plan{ID: sampleSet, Workspace: "/tmp/work", Agent: "sh", Session: "session-123.jsonl", ECS: &scope, Created: time.Unix(1, 0).UTC()}
+	p := Plan{ID: sampleSet, Workspace: "/tmp/work", Agent: "sh", Session: "session-123.jsonl", ECS: scope, AccessDigest: Digest("session"), Created: time.Unix(1, 0).UTC()}
 	for i, s := range specs {
 		p.Steps = append(p.Steps, Preview{Spec: s, Before: i, State: Digest(s.Name), Target: Digest(s), Primary: Digest("primary")})
 	}
@@ -121,6 +121,11 @@ func TestPlanBindsZeroConfirmationAndStrategy(t *testing.T) {
 	}
 	if got := p.ZeroTargets(RollbackReview{0: "inspected", 1: "inspected"}); !slices.Equal(got, want[:1]) {
 		t.Fatal(got)
+	}
+	unbound := p
+	unbound.AccessDigest = ""
+	if unbound.Valid() {
+		t.Fatal("accepted a plan without the rules of its session")
 	}
 	p.Strategies[0].Revision++
 	d.Digest = Digest(p)

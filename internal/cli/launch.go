@@ -93,7 +93,7 @@ func LaunchLocal(args []string, audit io.Writer) error {
 			return err
 		}
 		defer os.RemoveAll(dir)
-		cmd, err := session.Build(agent, forward, dir, home, cwd, session.Options{})
+		cmd, err := session.Build(agent, forward, dir, home, cwd)
 		if err != nil {
 			return err
 		}

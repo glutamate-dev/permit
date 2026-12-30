@@ -13,12 +13,11 @@ import (
 
 	"github.com/glutamate-dev/permit/internal/bounded"
 	"github.com/glutamate-dev/permit/internal/changes"
-	"github.com/glutamate-dev/permit/internal/git"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
 // One bounded JSON line per append. Large lists are split into resource
-// records. No record type has a field for argv, SQL, diagnostics or results.
+// records. No record type has a field for argv, diagnostics or results.
 const Schema = 1
 const maxLine = 64 << 10
 const chunkSize = 64
@@ -42,7 +41,6 @@ type Event struct {
 	Change        *changes.Event    `json:"change,omitempty"`
 	ChangeID      string            `json:"changeId,omitempty"`
 	ChangeRequest string            `json:"changeRequest,omitempty"` // request that created the change set
-	Git           *Git              `json:"git,omitempty"`
 }
 
 type Effective struct {
@@ -116,7 +114,7 @@ func (e Event) valid() bool {
 		return false
 	}
 	if (e.Session != nil) != (e.Kind == "start") || (e.Access != nil) != (e.Kind == "access") || (e.Decision != nil) != (e.Kind == "decision") ||
-		(e.Change != nil) != (e.Kind == "change") || (e.Git != nil || e.Partial || e.Services != 0 || e.ChangeID != "" || e.ChangeRequest != "") && e.Kind != "outcome" ||
+		(e.Change != nil) != (e.Kind == "change") || (e.Partial || e.Services != 0 || e.ChangeID != "" || e.ChangeRequest != "") && e.Kind != "outcome" ||
 		(e.Call != 0 || e.Operation != "") && e.Kind != "operation" && e.Kind != "result" ||
 		e.Status != "" && e.Kind != "outcome" && e.Kind != "result" ||
 		len(e.Resources) > 0 && e.Kind != "requested" && e.Kind != "returned" && e.Kind != "operation" {
@@ -155,7 +153,7 @@ func (e Event) valid() bool {
 func (e Event) validOutcome() bool {
 	if e.ChangeID != "" || e.ChangeRequest != "" {
 		if !changes.IDPattern.MatchString(e.ChangeID) || !policy.RequestID.MatchString(e.ChangeRequest) ||
-			e.Git != nil || e.Partial || e.Services != 0 {
+			e.Partial || e.Services != 0 {
 			return false
 		}
 		if e.Status == "submitted" {
@@ -163,8 +161,7 @@ func (e Event) validOutcome() bool {
 		}
 		return e.Request != e.ChangeRequest && (e.Status == "existing" || e.Status == "ok")
 	}
-	return e.Services >= 0 && e.Services <= 1000 && (e.Git == nil || e.Git.valid() && e.Status == "ok") &&
-		slices.Contains([]string{"ok", "unchanged", "failed", "unconfirmed"}, e.Status)
+	return e.Services >= 0 && e.Services <= 1000 && slices.Contains([]string{"ok", "failed", "unconfirmed"}, e.Status)
 }
 
 // Walk is the only decoder of recorded events. It uses versioned evidence,
@@ -281,7 +278,7 @@ func Result(err error) string {
 	switch {
 	case err == nil:
 		return "ok"
-	case errors.Is(err, git.ErrGitUnconfirmed), errors.Is(err, changes.ErrUnconfirmed):
+	case errors.Is(err, changes.ErrUnconfirmed):
 		return "unconfirmed"
 	default:
 		return "failed"
@@ -293,7 +290,6 @@ type Outcome struct {
 	Returned      []policy.Resource
 	Services      int
 	Partial       bool
-	Git           *Git
 	ChangeID      string
 	ChangeRequest string
 }
@@ -303,5 +299,5 @@ func (t *Trace) Finish(out Outcome) error {
 		return err
 	}
 	return t.journal.Append(Event{Kind: "outcome", Request: t.ID, Status: out.Status, Partial: out.Partial,
-		Services: out.Services, Git: out.Git, ChangeID: out.ChangeID, ChangeRequest: out.ChangeRequest})
+		Services: out.Services, ChangeID: out.ChangeID, ChangeRequest: out.ChangeRequest})
 }

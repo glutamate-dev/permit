@@ -88,16 +88,9 @@ func ResolvePaths(targets []string) ([]string, error) {
 
 var HostProgram = os.Executable
 
-// Options is the same for every session. Permissions can change while it
-// runs, so the sandbox always protects what any provider might need.
-type Options struct {
-	Banner string
-	// Protected adds host files referenced by saved grants.
-	Protected []string
-}
-
-func (s Options) LinkClients(path, exe string) error {
-	for _, alias := range []string{"aws", "permit", "kubectl", "git"} {
+// LinkClients puts the clients in front of any real program on PATH.
+func LinkClients(path, exe string) error {
+	for _, alias := range []string{"aws", "permit"} {
 		if err := os.Symlink(exe, filepath.Join(path, alias)); err != nil {
 			return err
 		}
@@ -105,34 +98,13 @@ func (s Options) LinkClients(path, exe string) error {
 	return nil
 }
 
-// HostPaths lists the credentials and programs of every provider.
-func HostPaths(home string) ([]string, error) {
-	kube, err := KubePaths(home)
-	if err != nil {
-		return nil, err
-	}
-	paths := append(kube, gitCredentials(home)...)
-	for _, name := range []string{".pgpass", ".pg_service.conf", ".postgresql", ".my.cnf", ".mylogin.cnf", ".mysql_history", ".mysqlsh"} {
-		paths = append(paths, filepath.Join(home, name))
-	}
-	return ResolvePaths(paths)
-}
-
-func Build(agent string, forward []string, path, home, workspace string, options Options) (*exec.Cmd, error) {
+func Build(agent string, forward []string, path, home, workspace string) (*exec.Cmd, error) {
 	note := guidance(path)
 	protected, err := protectedPaths(home)
 	if err != nil {
 		return nil, err
 	}
-	host, err := HostPaths(home)
-	if err != nil {
-		return nil, err
-	}
-	protected = append(protected, host...)
-	protected = append(protected, options.Protected...)
-	slices.Sort(protected)
-	protected = slices.Compact(protected)
-	checkout := StandardCheckout(workspace)
+	checkout := standardCheckout(workspace)
 	exe, err := HostProgram()
 	if err != nil {
 		return nil, err
@@ -143,7 +115,7 @@ func Build(agent string, forward []string, path, home, workspace string, options
 	}
 	readOnly = append(readOnly, exe)
 	if checkout {
-		readOnly = append(readOnly, GitControls(workspace)...)
+		readOnly = append(readOnly, gitControls(workspace)...)
 	}
 	program, err := ResolvePaths(readOnly)
 	if err != nil {

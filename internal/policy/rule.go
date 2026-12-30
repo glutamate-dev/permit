@@ -42,14 +42,10 @@ func (r Ref) Valid() bool {
 type Scope struct {
 	Source     string `json:"source"`
 	Preset     string `json:"preset,omitempty"`
-	Grant      string `json:"grant,omitempty"`
 	Region     string `json:"region,omitempty"`
 	Cluster    string `json:"ecsCluster,omitempty"`
 	Account    string `json:"accountSuffix,omitempty"`
 	RolePinned bool   `json:"rolePinned,omitempty"`
-	Namespace  string `json:"namespace,omitempty"`
-	Database   string `json:"database,omitempty"`
-	Remote     string `json:"remote,omitempty"`
 }
 
 type Option struct {
@@ -77,15 +73,15 @@ type Rule struct {
 
 const Schema = 1
 
-// A Snapshot contains only the effective grants. An absent rule never
+// A Snapshot contains only the effective rules. An absent rule never
 // authorizes an operation. Exclusions explain explicit operator limits.
 type Snapshot struct {
 	Schema   int      `json:"schema"`
 	Scope    Scope    `json:"scope"`
 	Rules    []Rule   `json:"rules"`
 	Excluded []string `json:"excluded,omitempty"`
-	// Scopes describes each provider when a session combines several.
-	// A single provider keeps using Scope, so saved digests stay stable.
+	// Scopes separates the limits of reads and change proposals when a
+	// session has both. Otherwise Scope alone describes it.
 	Scopes map[string]Scope `json:"scopes,omitempty"`
 }
 

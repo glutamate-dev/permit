@@ -193,6 +193,15 @@ func TestChangeAWSAttempts(t *testing.T) {
 	}
 }
 
+// Forget the saved scope as the operator would by removing its file.
+func removeCheckout(t *testing.T, home string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(settings.Dir(home), strings.Repeat("?", 64)+".json"))
+	if err != nil || len(files) != 1 || os.Remove(files[0]) != nil {
+		t.Fatal(err, files)
+	}
+}
+
 func TestChangeECSScope(t *testing.T) {
 	for _, name := range []string{"removed", "changed role", "changed service", "changed login"} {
 		t.Run(name, func(t *testing.T) {
@@ -203,21 +212,18 @@ func TestChangeECSScope(t *testing.T) {
 			if _, err := settings.Checkout(home, cwd, &b.Scope); err != nil {
 				t.Fatal(err)
 			}
-			j, err := audit.OpenSession(home, cwd, audit.SessionInfo{Provider: "changes", Effective: audit.Evidence(changeGrants(nil, b).Rules("session")), Agent: "sh", Account: "0000", Region: b.Region})
+			j, err := audit.OpenSession(home, cwd, audit.SessionInfo{Provider: "session", Effective: audit.Evidence(changeGrants(b).Rules("session")), Agent: "sh", Account: "0000", Region: b.Region})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer j.Close(false)
-			q := newChangeQueue(ctx, j, home, cwd, "sh", nil, b)
+			q := newChangeQueue(ctx, j, home, cwd, "sh", b)
 			f := &changeFixture{q: q}
 			r := f.request(t, "propose", "ecs worker restart")
 			decideForTest(t, q, r.ID, "approve")
 			switch name {
 			case "removed":
-				files, err := filepath.Glob(filepath.Join(settings.Dir(home), strings.Repeat("?", 64)+".json"))
-				if err != nil || len(files) != 1 || os.Remove(files[0]) != nil {
-					t.Fatal(err, files)
-				}
+				removeCheckout(t, home)
 			case "changed role":
 				s := b.Scope
 				s.RoleID = "AROA00000000000000000"

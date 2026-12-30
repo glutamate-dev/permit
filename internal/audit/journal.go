@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/glutamate-dev/permit/internal/aws"
-	"github.com/glutamate-dev/permit/internal/git"
 	"github.com/glutamate-dev/permit/internal/settings"
 )
 
@@ -40,19 +39,7 @@ type SessionInfo struct {
 	Effective *Effective `json:"effective,omitempty"`
 }
 
-// Branches come from the grant's patterns and hashes from the host. Commit
-// messages, authors and file names stay out of history.
-type Git struct {
-	Branch  string `json:"branch"`
-	Commit  string `json:"commit,omitempty"`
-	Commits int    `json:"commits,omitempty"`
-}
-
-func (a Git) valid() bool {
-	return git.ValidBranch(a.Branch) && (a.Commit == "" || git.Hash.MatchString(a.Commit)) && a.Commits >= 0 && a.Commits <= git.MaxCommits
-}
-
-var ErrHistory = errors.New("Permit stopped · cannot record activity. Check free space and permissions in ~/Library/Application Support/Permit/v1")
+var ErrHistory = errors.New("Permit stopped · cannot record activity. Check free space and permissions in ~/Library/Application Support/Permit/v2")
 
 var RecoveryName = regexp.MustCompile(`^(session-[0-9]+\.jsonl)\.(cs-[a-z2-7]{16})\.json$`)
 
@@ -117,7 +104,7 @@ func OpenSession(home, cwd string, info SessionInfo) (*Journal, error) {
 		return nil, ErrHistory
 	}
 	info.Effective = info.Effective.clone()
-	j := &Journal{File: f, effective: info.Effective, notify: info.Provider == "changes" || info.Provider == "session"}
+	j := &Journal{File: f, effective: info.Effective, notify: info.Provider == "session"}
 	project := filepath.Base(cwd)
 	if !aws.NamePattern.MatchString(project) {
 		project = "checkout"

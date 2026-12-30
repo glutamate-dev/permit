@@ -2,34 +2,34 @@
 
 Permit builds one Go executable. [DESIGN.md](DESIGN.md) describes the product
 and trust assumptions. The [operator guide](README.md#review-permissions)
-shows how to inspect a grant, preview a request and find the outcome.
+shows how to inspect rules, preview a request and find the outcome.
+Everything here covers AWS. The [roadmap](ROADMAP.md) lists what is planned.
 
 ## Follow one request
 
 Start with [TestMixedChangeTrace](internal/broker/trace_test.go). It exercises
-a mixed Kubernetes and ECS proposal using synthetic hosts. For a read, start
+one ECS proposal with a scale-up, a restart and a scale to zero using a
+synthetic host. For a read, start
 with [TestServiceBatches](internal/broker/service_status_test.go). It shows
 how one summary becomes eight calls and one partial result.
 
 1. **Select authority on the host.** [Settings](internal/settings/approval.go)
-   loads the saved scope or named grant. [LoadAccess](internal/settings/access.go)
-   resolves the operator's switches to grants for every request, so a running
-   session follows them. A stale grant disables only its provider. A one-off AWS scope comes from explicit operator flags.
+   loads the saved scope. [LoadAccess](internal/settings/access.go) resolves
+   the operator's switches for every request, so a running session follows
+   them. A one-off AWS scope comes from explicit operator flags.
    A [project binding](internal/settings/project.go) lets the working tree
    narrow a private AWS approval. [Within](internal/aws/permissions.go)
    checks identity, preset, cluster, exclusions and enabled operations.
    Neither the working tree nor the client environment can grant authority.
 2. **List and explain.** [Grants](internal/access/access.go) composes the
-   effective rules of every provider that is on. The first word of a request
-   selects the provider. `rules` shows this snapshot. `explain`
-   runs the request compiler with no provider calls, journal entries or
-   pending review. Git destination preview checks the branch rule without
-   opening the checkout. The live path also validates the Git wire request.
+   effective rules for reads and proposals. The first word of a request is
+   `aws` or `changes`. `rules` shows this snapshot. `explain` runs the request
+   compiler with no provider calls, journal entries or pending review.
 3. **Compile again at the boundary.** [Dispatch](internal/broker/dispatch.go)
-   compiles against the grants just loaded and receives a typed request.
-   [Clients](internal/broker/clients.go) open on first use and never authorize. A decision contains the rule revision, public
-   scope, condition, reason, next step and policy digest. Only the ephemeral
-   request contains execution data such as SQL or a repository path.
+   compiles against the access just loaded and receives a typed request.
+   [Clients](internal/broker/clients.go) open on first use and never authorize.
+   A decision contains the rule revision, public scope, condition, reason,
+   next step and policy digest.
 4. **Record and execute.** [Journal.Begin](internal/audit/trace.go)
    checks that the snapshot in force covers every authorized reference and
    syncs the decision. After a switch, an `access` event with the new snapshot
@@ -51,34 +51,30 @@ All paths in this table are under [internal/](internal).
 | Change | Start here | Responsibility |
 | --- | --- | --- |
 | Rule identity, decisions, scopes, snapshots and diffs | [policy](internal/policy) | Shared Go values and deterministic checks |
-| Effective authority and previews | [access](internal/access) | Compose grants and select one compiler |
+| Effective authority and previews | [access](internal/access) | Compose reads and proposals, and compile each request |
 | AWS operations | [aws](internal/aws) | Grouped `rules_*.go` definitions, arguments, presets, projections and IAM template |
-| Kubernetes reads and logs | [kube](internal/kube) | Grant, namespace, resource grammar and filtered shapes |
-| MySQL and Redshift | [database](internal/database) | Grant limits and reconstruction of one SELECT |
-| Git | [git](internal/git) | Remote and branch scope, wire values and validation |
 | Proposal and recovery decisions | [changes](internal/changes) | Strategy definitions, proposal grammar, approval, transition checks and receipts |
-| Provider-specific changes | [aws/ecs](internal/aws/ecs), [kube/deployment](internal/kube/deployment) | Inspect state, prepare exact writes, check readiness and restoration |
-| Protected execution | [broker](internal/broker) | Bind authority, journal requests, run the review worker and private Git mirror |
-| Host clients | [broker/internal](internal/broker/internal) | Trusted process environment, AWS CLI, kubectl and database drivers including the RDS trust bundle |
+| ECS changes | [aws/ecs](internal/aws/ecs) | Inspect state, prepare exact writes, check readiness and restoration |
+| Protected execution | [broker](internal/broker) | Bind authority, journal requests and run the review worker |
+| Host client | [broker/internal](internal/broker/internal) | Trusted process environment and the AWS CLI |
 | Local files | [settings](internal/settings), [audit](internal/audit) | Private approvals, review records, typed history, reports and retention |
-| Operator switches | [settings/access.go](internal/settings/access.go), [cli](internal/cli/access.go), [console](internal/console/access.go) | Capabilities, rule exclusions, pinned grants and the Permissions page |
+| Operator switches | [settings/access.go](internal/settings/access.go), [cli](internal/cli/access.go), [console](internal/console/access.go) | Capabilities, rule exclusions and the Permissions page |
 | Native sandbox and exchange | [session](internal/session), [ipc](internal/ipc) | Launch profiles, workspace checks and one-shot file transport |
 | User interfaces | [cli](internal/cli), [cli/proxy](internal/cli/proxy), [console](internal/console), [display](internal/display) | Command routing, local formatting, terminal interaction and shared rule views |
-| Separate experiment | [observe](internal/observe) | Offline transcript import |
 
-[main.go](main.go) handles aliases and exit codes. The dependency direction
-is from the user interfaces through the broker to policy and providers.
-Go restricts imports of `broker/internal` to the broker tree. Provider
-strategies receive narrow functions from [strategies.go](internal/broker/strategies.go).
-The broker owns the credentials, clients and timers. Keep `policy`, `access`
+[main.go](main.go) handles the `aws` alias and exit codes. The dependency
+direction is from the user interfaces through the broker to policy and `aws`.
+Go restricts imports of `broker/internal` to the broker tree. The ECS strategy
+receives narrow functions from [strategies.go](internal/broker/strategies.go).
+The broker owns the credentials, client and timers. Keep `policy`, `access`
 and `changes` independent of files, subprocesses, networks and the UI.
 [The dependency test](architecture_test.go) checks the production imports
-of these packages and their provider dependencies. Update the shared
+of these packages. Update the shared
 [agent instructions](internal/session/guidance.go) when changing commands.
 
 ## Review a permission change
 
-Start with the provider's definition. An AWS operation declares its ID
+Start with the operation's definition. It declares its ID
 through its service and operation key, a revision, IAM action, accepted
 options, projected paths and the subset of identifier paths that can
 enter history. [permissions.go](internal/aws/permissions.go) applies the
@@ -95,12 +91,9 @@ exclusions. It omits presentation source, account suffix and role hint so
 host and client can compare the same digest. The saved approval separately
 binds the private configuration. Neither digest authenticates a file.
 
-A new operation needs an explicit preset or grant. Every enabled dependency
-of a compound read must pass the same limits. A new provider or rule also
-needs a capability in `settings/access.go`. Proposals are limited to the
-platforms that are switched on and, for ECS, to one cluster.
-A strategy cannot add a provider grant. A Git grant separately authorizes
-fast-forward pushes within its branch patterns.
+A new operation needs an explicit preset. Every enabled dependency of a
+compound read must pass the same limits. Proposals are limited to one ECS
+cluster. A strategy cannot widen the scope.
 
 ## Review a rollout or rollback
 
@@ -108,7 +101,7 @@ Start in [rules](internal/changes/rules.go) for the available actions,
 [compile](internal/changes/compile.go) for proposal checks and
 [strategy](internal/changes/strategy.go) for versioned rollout and recovery
 requirements. [Outcome classification](internal/changes/outcome.go) decides
-what can be inferred from a recheck, refusal or lost provider reply.
+what can be inferred from a recheck, refusal or lost reply.
 
 The [queue](internal/broker/change_queue.go) turns a valid proposal into a
 private, immutable [plan](internal/changes/plan.go) after live inspection.
@@ -143,16 +136,15 @@ establish readiness. ECS still has a race between inspection and update.
 
 ## Storage and privacy
 
-The development format starts in `~/Library/Application Support/Permit/v1`.
-The previous prototype is left alone. Checkouts use physical paths hashed
-into filenames. Each saved grant or checkout contains its configuration and
-accepted snapshot. For project-bound approvals, the approved snapshot is a ceiling.
+Private state lives in `~/Library/Application Support/Permit/v2`. Files in
+`v1`, from builds that covered other providers, are never read or changed.
+Checkouts use physical paths hashed into filenames. Each saved checkout
+contains its configuration and accepted snapshot. For project-bound approvals, the approved snapshot is a ceiling.
 The ordinary checkout lookup checks installed rule drift before applying
 the file from the physical approval directory. `rules --project --diff`
 compares a proposal to that ceiling. `rules`, `explain` and the broker use the
 effective selection. The [launcher](internal/session/launch.go) reserves
-project paths and the [Git mirror](internal/broker/git_push.go) checks the
-trees independently before signing or publishing.
+project paths against writes from the session.
 
 The [private plan and decision files](internal/settings/review.go)
 serve the active review.
@@ -163,8 +155,7 @@ for a manual recovery after shutdown and examples of incomplete records.
 
 The [versioned event format](internal/audit/trace.go) retains approved
 request names, batch targets and identifiers from declared projected fields.
-Resource records are split into bounded chunks. SQL literals, log lines,
-credential material, raw commands and result bodies stay out of the journal.
+Resource records are split into bounded chunks. Credential material, raw commands and result bodies stay out of the journal.
 Names and change counts can still be sensitive. The separate private recovery
 record needs the actual versions for an inverse operation. Closed records
 are pruned by age and size. Local files provide no independent tamper evidence.

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glutamate-dev/permit/internal/database"
 	"github.com/glutamate-dev/permit/internal/policy"
 	"github.com/glutamate-dev/permit/internal/settings"
 	"github.com/glutamate-dev/permit/internal/testfixture"
@@ -16,43 +15,43 @@ import (
 func TestAccessCommand(t *testing.T) {
 	t.Setenv("PERMIT_SESSION", "")
 	home := testfixture.PhysicalDir(t)
-	cwd := testfixture.SaveScope(t, home, testfixture.Scope)
-	if err := settings.SaveKube(home, testfixture.Kube(home)); err != nil {
-		t.Fatal(err)
-	}
+	s := testfixture.Scope
+	s.RoleID, s.Cluster = "AROA12345678901234567", "*"
+	cwd := testfixture.SaveScope(t, home, s)
 	run := func(line, input string, interactive bool) (string, error) {
 		var out bytes.Buffer
 		err := hostAccess(home, cwd, strings.Fields(line), strings.NewReader(input), &out, interactive)
 		return out.String(), err
 	}
-	if out, err := run("", "", false); err != nil || !strings.Contains(out, "on   aws") || !strings.Contains(out, "off  kube ") {
+	if out, err := run("", "", false); err != nil || !strings.Contains(out, "on   aws") || !strings.Contains(out, "off  changes.ecs") {
 		t.Fatal(err, out)
 	}
-	if out, err := run("on kube", "", false); err != nil || !strings.Contains(out, "web · dev · shop") {
-		t.Fatal(err, out)
-	}
-	// Sensitive access needs a confirmation. Anything else changes nothing.
+	// Proposals need a confirmation. Anything else changes nothing.
+	const proposals = "on changes.ecs --cluster demo"
 	for _, tc := range []struct {
 		line, input string
 		interactive bool
-	}{{"on kube.logs", "y\n", false}, {"on kube.logs", "\n", true}, {"on kube.logs", "y", true}, {"on kube.logs", "no\n", true}} {
-		if out, err := run(tc.line, tc.input, tc.interactive); err == nil || !strings.Contains(out, "secrets") {
+	}{{proposals, "y\n", false}, {proposals, "\n", true}, {proposals, "y", true}, {proposals, "no\n", true}, {"on changes.ecs", "y\n", true}} {
+		if out, err := run(tc.line, tc.input, tc.interactive); err == nil || !strings.Contains(out, "approval in a host terminal") {
 			t.Fatal(tc, out)
 		}
 	}
-	if out, _ := run("", "", false); !strings.Contains(out, "off  kube.logs") {
+	if out, _ := run("", "", false); !strings.Contains(out, "off  changes.ecs") {
 		t.Fatal(out)
 	}
-	if out, err := run("on kube.logs", "y\n", true); err != nil || !strings.Contains(out, "on   kube.logs") {
+	if out, err := run(proposals, "y\n", true); err != nil || !strings.Contains(out, "on   changes.ecs   Propose ECS changes · ECS demo") {
 		t.Fatal(err, out)
 	}
-	if out, err := run("off kube aws.ecs.list-tasks", "", false); err != nil || !strings.Contains(out, "off  kube.logs") || !strings.Contains(out, "Off · aws.ecs.list-tasks") {
+	if out, err := run("off aws", "", false); err != nil || !strings.Contains(out, "off  aws") || !strings.Contains(out, "off  changes.ecs") {
 		t.Fatal(err, out)
 	}
-	if out, err := run("on changes.kube --yes --grant web", "", false); err != nil || !strings.Contains(out, "on   kube ") {
+	if out, err := run(proposals+" --yes", "", false); err != nil || !strings.Contains(out, "on   aws") {
 		t.Fatal(err, out)
 	}
-	for _, bad := range []string{"on", "off", "on --force kube", "off kube --yes", "reset kube", "enable kube", "on kube.secrets", "on kube --grant"} {
+	if out, err := run("off aws.ecs.list-tasks", "", false); err != nil || !strings.Contains(out, "Off · aws.ecs.list-tasks") {
+		t.Fatal(err, out)
+	}
+	for _, bad := range []string{"on", "off", "on --force aws", "off aws --yes", "off aws --cluster demo", "reset aws", "enable aws", "on aws.secrets", "on kube", "on aws --cluster"} {
 		if _, err := run(bad, "", false); policy.Code(err) != "usage" {
 			t.Fatal(bad, err)
 		}
@@ -65,30 +64,16 @@ func TestAccessCommand(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &rows) != nil || len(rows) != len(settings.Capabilities) || strings.Contains(out, testfixture.Scope.Account) {
 		t.Fatal(err, out)
 	}
-	// The combined rules follow the switches.
+	// The effective rules follow the switches.
 	var rules bytes.Buffer
-	if err := hostRules(home, cwd, "", "", false, false, &rules); err != nil || !strings.Contains(rules.String(), "kube.deployment") || !strings.Contains(rules.String(), "kubectl · Scope") {
+	if err := hostRules(home, cwd, false, false, &rules); err != nil || !strings.Contains(rules.String(), "changes.propose") || !strings.Contains(rules.String(), "ecs.rolling") {
 		t.Fatal(err, rules.String())
 	}
-	if out, err := run("reset", "", false); err != nil || !strings.Contains(out, "off  kube ") {
+	if out, err := run("reset", "", false); err != nil || !strings.Contains(out, "off  changes.ecs") {
 		t.Fatal(err, out)
 	}
 	t.Setenv("PERMIT_SESSION", t.TempDir())
-	if err := Access([]string{"on", "kube"}, strings.NewReader(""), io.Discard); policy.Code(err) != "policy" {
+	if err := Access([]string{"on", "changes.ecs"}, strings.NewReader(""), io.Discard); policy.Code(err) != "policy" {
 		t.Fatal("agent changed access", err)
-	}
-}
-
-func TestRetiredRunCommandsPointToAccess(t *testing.T) {
-	t.Setenv("PERMIT_SESSION", "")
-	args := []string{"run", "web", "codex"}
-	for name, err := range map[string]error{
-		"kube": KubeCommand(args, io.Discard), "git": GitCommand(args, io.Discard),
-		"mysql":        DatabaseCommand(database.MySQL, args, strings.NewReader(""), io.Discard),
-		"changes.kube": ChangesCommand(args, strings.NewReader(""), io.Discard),
-	} {
-		if policy.Code(err) != "usage" || !strings.Contains(err.Error(), "permit access on "+name) {
-			t.Fatal(name, err)
-		}
 	}
 }

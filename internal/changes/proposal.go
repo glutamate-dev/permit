@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/glutamate-dev/permit/internal/aws"
-	"github.com/glutamate-dev/permit/internal/kube"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
@@ -24,19 +23,17 @@ const (
 	maxCount         = 100
 )
 
-const ProposalHelp = `Inside a changes session
+const ProposalHelp = `Inside a session
   permit changes scope
   permit changes propose     Read 1–8 lines from stdin, in application order
   permit changes status ID
 
 One line per target, with no shell quoting, flags or comments
-  kube DEPLOYMENT [replicas=N] [image:CONTAINER=IMAGE | restart]
   ecs SERVICE [desired=N] [task=FAMILY:REVISION | restart]
 
-Use at least one change per line. Counts are 0–100. Use the same image
-repository with a version tag or sha256 digest, or the same task family with
-an explicit revision. Zero stops every replica or task and needs separate
-host confirmation.
+Use at least one change per line. Counts are 0–100. Use the same task family
+with an explicit revision. Zero stops every task and needs separate host
+confirmation.
 Proposing never approves a write. Report the returned ID to the operator,
 continue other work and check status later. Wait for readiness checks and
 any automatic rollback. Report failures and uncertain results. Never retry
@@ -54,12 +51,11 @@ var (
 )
 
 type Spec struct {
-	Platform  string `json:"platform"`
-	Name      string `json:"name"`
-	Count     *int   `json:"count,omitempty"`
-	Restart   bool   `json:"restart,omitempty"`
-	Container string `json:"container,omitempty"`
-	Version   string `json:"version,omitempty"`
+	Platform string `json:"platform"`
+	Name     string `json:"name"`
+	Count    *int   `json:"count,omitempty"`
+	Restart  bool   `json:"restart,omitempty"`
+	Version  string `json:"version,omitempty"`
 }
 
 func (s Spec) Target() string { return s.Platform + " " + s.Name }
@@ -71,20 +67,7 @@ func (s Spec) Valid() bool {
 		s.Count != nil && (*s.Count < 0 || *s.Count > maxCount) {
 		return false
 	}
-	switch s.Platform {
-	case "kube":
-		if !kube.ValidName(s.Name) {
-			return false
-		}
-		if s.Version == "" {
-			return s.Container == ""
-		}
-		img := ImageParts(s.Version)
-		return kube.Label.MatchString(s.Container) && img != nil && (img[3] != "" || img[2] != "" && img[2] != "latest")
-	case "ecs":
-		return aws.SimpleID.MatchString(s.Name) && s.Container == "" && (s.Version == "" || TaskVersion.MatchString(s.Version))
-	}
-	return false
+	return s.Platform == "ecs" && aws.SimpleID.MatchString(s.Name) && (s.Version == "" || TaskVersion.MatchString(s.Version))
 }
 
 func ImageParts(value string) []string {
@@ -119,15 +102,13 @@ func ParseProposal(raw string) ([]Spec, error) {
 			switch {
 			case option == "restart" && !s.Restart:
 				s.Restart = true
-			case (k == "replicas" && s.Platform == "kube" || k == "desired" && s.Platform == "ecs") && s.Count == nil:
+			case k == "desired" && s.Count == nil:
 				n, err := strconv.Atoi(v)
 				if err != nil || strconv.Itoa(n) != v {
 					return nil, ErrProposal
 				}
 				s.Count = &n
-			case strings.HasPrefix(k, "image:") && s.Platform == "kube" && s.Version == "" && hasValue && v != "":
-				s.Container, s.Version = strings.TrimPrefix(k, "image:"), v
-			case k == "task" && s.Platform == "ecs" && s.Version == "" && hasValue && v != "":
+			case k == "task" && s.Version == "" && hasValue && v != "":
 				s.Version = v
 			default:
 				return nil, ErrProposal
@@ -155,7 +136,7 @@ type Preview struct {
 	Details []string `json:"details,omitempty"`
 	State   string   `json:"state"`
 	// Target binds the expected post-write configuration to this resource
-	// incarnation. Primary binds the original ECS deployment, if applicable.
+	// incarnation. Primary binds the original ECS deployment.
 	Target  string `json:"target,omitempty"`
 	Primary string `json:"primary,omitempty"`
 }
@@ -169,7 +150,7 @@ func (v Preview) Inverse() (Spec, bool) {
 		back.Count = &v.Before
 	}
 	if s.Version != "" {
-		back.Version, back.Container = v.Current, s.Container
+		back.Version = v.Current
 		if back.Version == "" {
 			return Spec{}, false
 		}

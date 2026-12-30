@@ -65,7 +65,7 @@ func saveOrRead(home, cwd string, save *aws.Scope, createOnly, project bool) (aw
 	}
 	path := checkoutPath(home, root)
 	if save != nil {
-		data, err := encodeSelection(*save, "checkout", project)
+		data, err := encodeApproval(*save, project)
 		if err != nil {
 			return s, err
 		}
