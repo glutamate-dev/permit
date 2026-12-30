@@ -6,6 +6,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/glutamate-dev/permit/internal/policy"
 )
 
 // WritePolicy emits a starting point for the selected reads. An IAM
@@ -13,6 +15,9 @@ import (
 func (s Scope) WritePolicy(w io.Writer, region string) error {
 	if len(region) > 64 || !RegionName.MatchString(region) {
 		return errors.New("expected an AWS region")
+	}
+	if s.PresetName() == AllReads {
+		return policy.UsageError("aws-reads has no template. Attach AWS's managed ReadOnlyAccess or ViewOnlyAccess policy to the role. ReadOnlyAccess also reads stored data, which Permit refuses to pass on")
 	}
 	var regional, global []string
 	for key, op := range s.Reads() {

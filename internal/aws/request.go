@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/glutamate-dev/permit/internal/aws/commands"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
@@ -11,20 +12,40 @@ func ChangeRead(key string) bool {
 	return key == "ecs list-services" || key == "ecs describe-services" || key == SummaryKey
 }
 
-// Only catalog names and these common blocks can enter history. Never use
+// Only names from the command catalog can enter history. Never use
 // caller-supplied strings as action labels, even if they look like AWS names.
 func KnownAction(key string) bool {
-	if _, ok := operations[key]; ok {
+	if _, ok := operations[key]; ok || key == SummaryKey {
 		return true
 	}
-	switch key {
-	case SummaryKey, "ecs update-service", "ecs delete-service", "ecs run-task",
-		"ecs stop-task", "ecs register-task-definition", "sts assume-role",
-		"secretsmanager get-secret-value", "ssm get-parameter", "s3api get-object",
-		"logs get-log-events", "logs filter-log-events", "iam create-user":
-		return true
+	c, n := commands.Lookup(strings.Fields(key))
+	return c.Class != commands.Unknown && n == 2 && c.Name == key
+}
+
+// refusal says what a command would do and what an agent can do instead.
+func (s Scope) refusal(words []string) string {
+	c, _ := commands.Lookup(words)
+	if c.Class == commands.Unknown {
+		return "Permit does not know this command, so it counts as a change. Check the spelling with aws help"
 	}
-	return false
+	text := "aws " + c.Name + " " + c.Class.Meaning() + ". "
+	switch c.Class {
+	case commands.Read:
+		if s.PresetName() == AllReads {
+			return text + "The operator's limits exclude it. Ask them to run it"
+		}
+		return text + "It is outside this session's reads. The operator can allow every read with the aws-reads preset"
+	case commands.Data:
+		return text + "Ask the operator to run it and share what you need"
+	case commands.Credential:
+		return text + "Agents never receive one through Permit"
+	case commands.Local:
+		return text + "Only the operator can run it"
+	}
+	if c.Name == "ecs update-service" {
+		return text + "Use permit changes propose if the operator has switched on proposals"
+	}
+	return text + "This session is read-only. Describe the change to the operator"
 }
 
 // Permit accepts supported global options before or after a read. Normalize
@@ -88,7 +109,7 @@ func (s Scope) Evaluate(args []string) ([]string, string, error) {
 	key := args[i] + " " + args[i+1]
 	op, ok := Lookup(key)
 	if !ok {
-		return nil, "aws.catalog", policy.Denied("Read-only session. Only catalog reads are allowed. Run aws help")
+		return nil, "aws.catalog", policy.Denied(s.refusal(args[i:]))
 	}
 	specs := op.Options
 	if s.Cluster == "" && op.NeedsCluster() {

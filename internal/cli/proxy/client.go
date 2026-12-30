@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/glutamate-dev/permit/internal/aws"
+	"github.com/glutamate-dev/permit/internal/aws/commands"
 	"github.com/glutamate-dev/permit/internal/bounded"
 	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/policy"
@@ -91,6 +92,25 @@ func SendRequest(dir string, cmd []string, format Presentation, w io.Writer) err
 	return format.Print(res.Data, w, os.Stderr)
 }
 
+// cataloguedHelp serves "aws SERVICE help" and "aws SERVICE OPERATION help"
+// when the operator allows every read.
+func cataloguedHelp(args []string, w io.Writer) error {
+	if len(args) == 3 {
+		c, n := commands.Lookup(args[:2])
+		if n != 2 || c.Class != commands.Read {
+			return policy.Denied("aws " + c.Name + " " + c.Class.Meaning() + ". This session only reads")
+		}
+		_, err := fmt.Fprintln(w, "aws "+c.Syntax()+"\nReturns the full response with recognized secrets masked")
+		return err
+	}
+	names := commands.Reads(args[0])
+	if len(names) == 0 {
+		return policy.UsageError("Permit knows no reads for this service. Check its name")
+	}
+	_, err := fmt.Fprintln(w, "Reads · run aws SERVICE OPERATION help for the options\naws "+strings.Join(names, "\naws "))
+	return err
+}
+
 func clientHelp(dir string, args []string, w io.Writer) error {
 	// A shell outside a session gets the full catalog.
 	cluster := "*"
@@ -107,6 +127,10 @@ func clientHelp(dir string, args []string, w io.Writer) error {
 			if !slices.ContainsFunc(rules.Rules, func(r policy.Rule) bool { return strings.HasPrefix(r.ID, "aws.") && r.Action == key }) {
 				delete(reads, key)
 			}
+		}
+		if slices.ContainsFunc(rules.Rules, func(r policy.Rule) bool { return r.ID == aws.ReadsID }) && len(args) > 1 &&
+			!(args[0] == "ecs" && cluster != "*") {
+			return cataloguedHelp(args, w)
 		}
 		if len(reads) == 0 {
 			return policy.Denied("AWS access is switched off for this checkout. Only the operator can enable it with permit access")

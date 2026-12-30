@@ -60,6 +60,7 @@ type Option struct {
 type Rule struct {
 	Ref
 	Action     string   `json:"action"`
+	Group      bool     `json:"group,omitempty"` // Action names a group. The provider decides what belongs to it.
 	Effect     Effect   `json:"effect"`
 	Capability string   `json:"capability"`
 	Requires   []string `json:"requires,omitempty"`
@@ -70,6 +71,9 @@ type Rule struct {
 	Example    string   `json:"example"`
 	Blocked    string   `json:"blockedExample"`
 }
+
+// Covers reports whether this rule can decide the named action.
+func (r Rule) Covers(action string) bool { return r.Group || r.Action == action }
 
 const Schema = 1
 

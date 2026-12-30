@@ -8,8 +8,10 @@ propose changes, and you approve one exact plan in your own terminal.
 
 **What works today, on macOS**
 
-- [AWS reads](#aws-reads) · 72 metadata reads with an identity check before
-  each live service call. [Preview a request offline](#preview-an-aws-request-offline).
+- [AWS reads](#aws-reads) · 72 metadata reads with selected fields, or
+  [every read](#allow-every-read) with recognized secrets masked. An identity
+  check precedes each live service call.
+  [Preview a request offline](#preview-an-aws-request-offline).
 - [Approved ECS changes](#approved-ecs-changes) · Scale, restart or deploy
   services from one reviewed plan with readiness checks and rollback.
 - [Activity](#review-saved-activity) · See what was requested, decided,
@@ -19,8 +21,8 @@ propose changes, and you approve one exact plan in your own terminal.
 - [Shared rules](#share-an-aws-setup-draft) · Commit a `.permit.json` that can
   narrow access and never widen it.
 
-**What comes next** is every `aws` command, and lasting changes through
-OpenTofu. The
+**What comes next** is Permit for `aws` commands in any shell, and lasting
+changes through OpenTofu. The
 [roadmap](ROADMAP.md) has the order and the [design](DESIGN.md) the reasons.
 The [architecture guide](ARCHITECTURE.md) maps commands to code.
 
@@ -94,11 +96,13 @@ You can inspect a built-in preset without a checkout, login or provider calls.
 ```sh
 permit rules --preset ecs-diagnostics --cluster staging
 permit rules --preset aws-metadata --deny aws.iam.list-roles --json
+permit rules --preset aws-reads
 ```
 
 The default **`ecs-diagnostics`** includes identity, cluster, service, task,
 task definition and container instance reads for ECS diagnosis. The broader
-**`aws-metadata`** adds account-wide and global inventory. Use Ctrl-R in
+**`aws-metadata`** adds account-wide and global inventory. The widest,
+**`aws-reads`**, [allows every read](#allow-every-read). Use Ctrl-R in
 setup to switch presets. A cluster pin limits cluster-specific ECS operations.
 Account-level operations such as listing clusters remain separate.
 
@@ -172,7 +176,7 @@ a tighter file to make its restrictions permanent across branch switches.
 Use `permit rules --diff` to review installed rule upgrades. Open sessions
 follow changes to the file and the approval at their next request.
 
-Version 1 requires `preset` (`ecs-diagnostics` or `aws-metadata`) and
+Version 1 requires `preset` (`ecs-diagnostics`, `aws-metadata` or `aws-reads`) and
 `cluster` (one name, `"*"` for all or `"-"` for listing only). The optional
 `deny` array takes individual AWS rule IDs. Use one regular file of at most
 16 KiB. Duplicate keys, unknown fields, credentials, profile selectors,
@@ -294,6 +298,44 @@ permit local --save --profile diagnostics --account 123456789012 --region eu-cen
 permit local --show
 permit doctor
 ```
+
+### Allow every read
+
+The `aws-reads` preset lets an agent run any AWS command that only reads
+settings or status, and returns the full response. Choose it with Ctrl-R in
+setup, or run `permit access on aws.reads`.
+
+Permit carries a list of every AWS CLI command and what it does. A command is
+a read only if AWS's published access level and its name both say so, or if a
+[reviewed exception](internal/aws/commands/overrides.txt) does.
+
+| Command | Example | For an agent |
+| --- | --- | --- |
+| Reads settings or status | `rds describe-db-snapshots` | Runs, secrets masked |
+| Returns stored content or personal data | `s3api get-object`, `logs tail` | Refused |
+| Returns something that grants access | `ssm get-parameter`, `sts assume-role` | Refused |
+| Changes, deletes or grants access | `rds modify-db-instance` | Refused |
+| Unknown to this version of Permit | A newer service | Refused as a change |
+
+- **Masking lowers the risk and does not remove it.** It hides the fields that
+  AWS marks as sensitive, environment variables, user data, names such as
+  `password` or `token`, and common key formats. A secret in an ordinary
+  description or tag can still reach the agent and its model provider.
+- Names stay visible, such as those of environment variables. `_permitMasked`
+  lists the affected fields.
+- Use full option names. Permit refuses shortened ones, `file://` values and
+  options that change the login, region or server.
+- A response holds up to 1,000 items unless you pass `--max-items`. Continue
+  with `--starting-token` when `_permitTruncated` is set.
+- Waiters and `aws s3 ls` are refused. Repeat the describe command, or use
+  `aws s3api list-objects-v2`.
+- With a pinned ECS cluster, `aws ecs` commands keep their own narrower rules.
+  Other services can still mention other clusters.
+- `--deny` accepts any single read, such as `aws.rds.describe-db-snapshots`.
+  Another command may return the same data.
+- History records the command name and outcome, without options or results.
+- The IAM role still decides what a request can reach. `permit policy` has no
+  template for this preset.
 
 ### Preview an AWS request offline
 

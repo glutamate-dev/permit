@@ -389,7 +389,7 @@ func updateAccess(home, cwd string, change func(*Access) (*aws.Scope, error)) er
 func CapabilityRules(id string) []policy.Rule {
 	switch id {
 	case "aws":
-		return aws.Scope{Preset: aws.Metadata, Cluster: "*"}.Rules("checkout").Rules
+		return aws.Scope{Preset: aws.AllReads, Cluster: "*"}.Rules("checkout").Rules
 	case "changes.ecs":
 		return changes.ECS().Rules()
 	}

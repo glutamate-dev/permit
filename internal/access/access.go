@@ -117,7 +117,7 @@ func (r Request) bind(s policy.Snapshot) Request {
 		return r
 	}
 	rule, ok := s.Lookup(r.Decision.ID)
-	if !ok || rule.Ref != r.Decision.Ref || rule.Action != r.Decision.Action || rule.Effect != r.Decision.Effect {
+	if !ok || rule.Ref != r.Decision.Ref || !rule.Covers(r.Decision.Action) || rule.Effect != r.Decision.Effect {
 		hint := "No matching permission in this session"
 		if slices.Contains(s.Excluded, r.Decision.ID) {
 			hint = "Switched off by the operator. Only they can enable it with permit access"

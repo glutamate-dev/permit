@@ -136,9 +136,12 @@ func (c *Console) key(k *tcell.EventKey, h int) {
 			if c.project != nil {
 				return
 			}
-			if c.proposed().PresetName() == aws.Diagnostics {
+			switch c.proposed().PresetName() {
+			case aws.Diagnostics:
 				c.draftPreset = aws.Metadata
-			} else {
+			case aws.Metadata:
+				c.draftPreset = aws.AllReads
+			default:
 				c.draftPreset = aws.Diagnostics
 			}
 		case tcell.KeyCtrlP:

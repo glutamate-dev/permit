@@ -1,11 +1,13 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -74,6 +76,13 @@ func (p Presentation) Print(data []byte, w, warnings io.Writer) error {
 		if fields, ok := obj["_permitOmitted"].([]any); ok {
 			fmt.Fprintln(warnings, "Permit: values withheld by filtering (_permitOmitted):", strings.Trim(fmt.Sprint(fields), "[]"))
 		}
+		if fields, ok := obj["_permitMasked"].([]any); ok {
+			noun := "fields"
+			if len(fields) == 1 {
+				noun = "field"
+			}
+			fmt.Fprintf(warnings, "Permit: secrets masked in %d %s (_permitMasked).\n", len(fields), noun)
+		}
 	}
 	if p.query != nil {
 		v, err := p.query.Search(value)
@@ -90,9 +99,27 @@ func (p Presentation) Print(data []byte, w, warnings io.Writer) error {
 		_, err := io.Copy(w, &out.Buffer)
 		return err
 	}
+	if p.query == nil {
+		// Reformat the original, so that large identifiers keep every digit.
+		var out bytes.Buffer
+		if json.Indent(&out, data, "", "  ") != nil {
+			return ipc.ErrUnavailable
+		}
+		out.WriteByte('\n')
+		_, err := out.WriteTo(w)
+		return err
+	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(value)
+}
+
+// plain keeps large counts and sizes out of scientific notation.
+func plain(v any) string {
+	if n, ok := v.(float64); ok {
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
 }
 
 // AWS-style text uses tab-separated scalars, with sorted object keys.
@@ -114,7 +141,7 @@ func writeText(out io.Writer, value any, label string) error {
 				return ' '
 			}
 			return r
-		}, fmt.Sprint(v))
+		}, plain(v))
 	}
 	switch v := value.(type) {
 	case []any:

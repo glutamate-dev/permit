@@ -13,9 +13,27 @@ type Read struct {
 	Operation Operation
 	Command   []string
 	Requested []policy.Resource
+	// Wide marks a catalogued read whose full response must pass Masked.
+	Wide  bool
+	Masks []string
 }
 
 func (s Scope) Compile(args []string, source string) (Read, policy.Decision) {
+	if call, handled, err := s.catalogued(args); handled {
+		action := "unknown"
+		if len(strings.Fields(call.Name)) == 2 {
+			action = call.Name
+		} else if i := OperationIndex(args); KnownAction(args[i] + " " + args[i+1]) {
+			action = args[i] + " " + args[i+1]
+		}
+		d := policy.Decide(readsRef(), action, ReadsID, "Catalogued read. Recognized secrets are masked, others may remain", err)
+		scope := s.PreviewScope(source)
+		d.Scope = &scope
+		if err != nil {
+			return Read{}, d
+		}
+		return Read{Command: call.Args(), Wide: true, Masks: call.Masks}, d
+	}
 	cmd, condition, err := s.Evaluate(args)
 	action := "unknown"
 	if i := OperationIndex(args); i >= 0 && i+2 <= len(args) {

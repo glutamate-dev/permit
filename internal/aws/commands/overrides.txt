@@ -1,0 +1,199 @@
+# Reviewed exceptions to the rules in generate/main.go. Each line is a class,
+# a command and a reason. "SERVICE *" covers the reads of a whole service.
+# "mask" adds a response field that AWS does not mark as sensitive.
+#
+# read           runs for an agent, with secrets masked
+# data           returns stored content or personal data
+# credential     returns something that grants access
+# operation      acts on what exists, without changing its configuration
+# configuration  changes a lasting setting
+# local          works on this computer's files, login or network
+# access, delete as named
+
+# AWS requires an additional write permission for these in special cases.
+read dynamodb describe-table
+read ecr list-image-referrers
+read glue describe-connection-type
+read glue get-job
+read glue get-jobs
+read glue list-connection-types
+read kafka describe-topic
+read kafka describe-topic-partitions
+read kafka list-topics
+read route53resolver get-firewall-rule-group
+read ssm describe-automation-step-executions
+read ssm get-automation-execution
+
+# Safe checks whose names do not start like a read.
+read accessanalyzer check-access-not-granted
+read accessanalyzer check-no-new-access
+read accessanalyzer check-no-public-access
+read accessanalyzer validate-policy
+read cloudformation detect-stack-drift    # starts a comparison, changes no resource
+read cloudformation estimate-template-cost
+read cloudformation validate-template
+read iam simulate-custom-policy
+read iam simulate-principal-policy
+read servicediscovery discover-instances
+read servicediscovery discover-instances-revision
+
+read cloudwatch describe-alarm-contributors
+read events test-event-pattern
+read logs test-metric-filter
+read route53 test-dns-answer
+read stepfunctions validate-state-machine-definition
+read wafv2 check-capacity
+
+# Named like a read, but it sends a message to a person.
+operation cognito-idp get-user-attribute-verification-code
+
+# Named like a secret or like content, but only settings and measurements.
+read apigateway get-client-certificate
+read apigateway get-client-certificates
+read budgets describe-budget
+read cloudwatch get-metric-data
+read cloudwatch get-insight-rule-report
+read cognito-idp get-signing-certificate
+read configservice select-aggregate-resource-config
+read configservice select-resource-config
+read iam get-account-password-policy
+read iam get-login-profile
+read iam get-outbound-web-identity-federation-info
+read kms get-public-key
+read waf get-change-token
+read waf get-change-token-status
+read waf-regional get-change-token
+read waf-regional get-change-token-status
+read workmail get-personal-access-token-metadata
+
+# Return a password, key or token under an ordinary name.
+credential apigateway get-api-key
+credential apigateway get-api-keys
+credential appsync list-api-keys
+credential codepipeline get-job-details
+credential codepipeline get-third-party-job-details
+credential cognito-idp describe-user-pool-client
+credential cognito-idp list-user-pool-client-secrets
+credential ec2 get-console-screenshot
+credential glue get-connection
+credential glue get-connections
+credential kinesis-video-signaling get-ice-server-config
+credential kms decrypt
+credential kms generate-data-key
+credential kms generate-data-key-pair
+credential lightsail download-default-key-pair
+credential lightsail get-instance-access-details
+credential lightsail get-relational-database-master-user-password
+credential ssm get-parameter
+credential ssm get-parameter-history
+credential ssm get-parameters
+credential ssm get-parameters-by-path
+credential ssm start-session
+credential storagegateway describe-chap-credentials
+credential sts assume-role
+credential sts assume-role-with-saml
+credential sts assume-role-with-web-identity
+credential sts assume-root
+credential sts get-federation-token
+credential wafv2 list-api-keys
+
+# Return stored content or personal data.
+data apigateway get-sdk
+data athena get-calculation-execution-code
+data cloudformation get-template
+data cloudtrail lookup-events
+data cognito-idp admin-get-user
+data cognito-idp admin-list-user-auth-events
+data cognito-idp get-user
+data cognito-idp list-users
+data cognito-idp list-users-in-group
+data connect get-attached-file
+data connect search-contacts
+data dynamodb batch-get-item
+data dynamodb transact-get-items
+data ec2 get-console-output
+data ecr batch-get-image
+data ecr get-download-url-for-layer
+data iam get-credential-report
+data lambda get-layer-version
+data lambda get-layer-version-by-arn
+data rds download-db-log-file-portion
+data s3api get-object-annotation
+data sqs receive-message
+data stepfunctions describe-execution
+data stepfunctions get-execution-history
+data support describe-attachment
+data support describe-cases
+data support describe-communications
+data synthetics get-canary-runs
+data customer-profiles *
+data connect-contact-lens *
+data connectcases *
+data connectparticipant *
+data geo-places *
+data healthlake *
+data lex-runtime *
+data lexv2-runtime *
+data medical-imaging *
+data omics *
+data workmail *
+
+# Commands that the CLI adds on top of the API.
+read cloudtrail validate-logs
+read configservice get-status
+read datapipeline list-runs
+read s3 ls
+credential codecommit credential-helper get
+credential codecommit credential-helper store
+credential configure export-credentials
+credential dsql generate-db-connect-admin-auth-token
+credential dsql generate-db-connect-auth-token
+credential ecr get-login-password
+credential ecr-public get-login-password
+credential eks get-token
+credential rds generate-db-auth-token
+credential s3 presign
+credential cloudfront sign
+credential cloudfront sign-cookies
+data gamelift get-game-session-log
+data logs tail
+data s3 cp
+data s3 mv
+data s3 sync
+delete s3 rb
+delete s3 rm
+configuration s3 mb
+configuration s3 website
+configuration cloudformation deploy
+configuration ecs deploy
+operation ec2-instance-connect open-tunnel
+operation ec2-instance-connect ssh
+local cloudformation package
+local codeartifact login
+local codecommit credential-helper erase
+local configure add-model
+local configure agent-toolkit
+local configure get
+local configure import
+local configure list
+local configure list-profiles
+local configure mfa-login
+local configure set
+local configure sso
+local configure sso-session
+local configure wizard
+local eks update-kubeconfig
+local history list
+local history show
+local login
+local logout
+local signup
+local sso login
+local sso logout
+local update
+
+# Uploads and downloads can use local paths, so they are never plain reads.
+# Response fields that hold code links, scripts or shared keys.
+mask lambda get-function Code.Location
+mask ec2 describe-vpn-connections VpnConnections[].CustomerGatewayConfiguration
+mask ec2 describe-vpn-connections VpnConnections[].Options.TunnelOptions[].PreSharedKey

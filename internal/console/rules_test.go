@@ -35,6 +35,11 @@ func TestConsoleRuleReviewFollowsSelection(t *testing.T) {
 	check(c, s, "checkout")
 	press(c, "s\x12")
 	draft := s
+	draft.Preset = aws.AllReads
+	if got := c.proposed(); got != draft {
+		t.Fatal(got)
+	}
+	press(c, "\x12")
 	draft.Preset = aws.Diagnostics
 	if got := c.proposed(); got != draft {
 		t.Fatal(got)

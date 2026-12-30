@@ -35,7 +35,7 @@ func checkoutAccess(home, cwd string) (access.Grants, error) {
 
 const rulesUsage = `permit rules [--json] [--diff]
 permit rules [--json] --project [--diff]
-permit rules [--json] --preset ecs-diagnostics|aws-metadata [--cluster NAME] [--deny IDS]
+permit rules [--json] --preset ecs-diagnostics|aws-metadata|aws-reads [--cluster NAME] [--deny IDS]
 
 Show the effective checkout or session permissions. On the host, --diff compares
 saved approvals with the installed definitions. A preset preview grants nothing.

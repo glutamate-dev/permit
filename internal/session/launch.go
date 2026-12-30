@@ -24,7 +24,8 @@ Both     --version, --help, -- before a literal prompt
 Native macOS sessions use a local broker. Start in the intended checkout.
 The permissions saved with permit access apply and can change while a session runs.
 Naming an AWS scope here starts a fixed session with only those reads.
-The default preset is ecs-diagnostics. Choose aws-metadata for broader reads.
+The default preset is ecs-diagnostics. Choose aws-metadata for broader reads
+or aws-reads for every read with recognized secrets masked.
 Use --deny with comma-separated AWS rule IDs to disable individual operations.
 ECS defaults to all clusters in the selected region. Use --cluster NAME to pin
 one or --cluster - for listing only. Review permissions with permit rules.`

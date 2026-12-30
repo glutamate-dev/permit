@@ -25,7 +25,7 @@ func LaunchLocal(args []string, audit io.Writer) error {
 	save := flags.Bool("save", false, "save settings for this checkout")
 	show := flags.Bool("show", false, "show local settings")
 	var s aws.Scope
-	flags.StringVar(&s.Preset, "preset", "", "ecs-diagnostics (default) or aws-metadata")
+	flags.StringVar(&s.Preset, "preset", "", "ecs-diagnostics (default), aws-metadata or aws-reads")
 	flags.StringVar(&s.Deny, "deny", "", "comma-separated AWS rule IDs to disable")
 	flags.StringVar(&s.Profile, "profile", "", "trusted named AWS profile")
 	flags.StringVar(&s.Account, "account", "", "expected AWS account")

@@ -19,6 +19,11 @@ func (s Scope) PresetName() string {
 	return s.Preset
 }
 
+// Each preset includes everything that a lower one allows.
+func presetRank(name string) int {
+	return slices.Index([]string{Diagnostics, Metadata, AllReads}, name)
+}
+
 func (s Scope) exclusions() []string {
 	if s.Deny == "" {
 		return nil
@@ -38,14 +43,12 @@ func (s Scope) validSelection() bool {
 	if s.Cluster != "" && s.Cluster != "*" && !SimpleID.MatchString(s.Cluster) {
 		return false
 	}
-	if s.PresetName() != Diagnostics && s.PresetName() != Metadata {
+	if presetRank(s.PresetName()) < 0 {
 		return false
 	}
 	denied := s.exclusions()
 	for i, id := range denied {
-		key, ok := strings.CutPrefix(id, "aws.")
-		op, known := Lookup(strings.Replace(key, ".", " ", 1))
-		if !ok || !known || op.Ref().ID != id || slices.Contains(denied[:i], id) {
+		if !excludable(id) || slices.Contains(denied[:i], id) {
 			return false
 		}
 	}
@@ -68,7 +71,7 @@ func (s Scope) Restriction(op Operation) error {
 	if slices.Contains(s.exclusions(), op.Ref().ID) {
 		return policy.ScopeError("This read is explicitly disabled by the operator")
 	}
-	if s.PresetName() != Metadata && (s.PresetName() != Diagnostics || !diagnostic(op.Key)) {
+	if presetRank(s.PresetName()) < presetRank(Metadata) && !diagnostic(op.Key) {
 		return policy.ScopeError("Read outside the selected preset. Run permit rules")
 	}
 	if s.Cluster == "" && op.NeedsCluster() {
@@ -126,6 +129,9 @@ func (s Scope) Rules(source string) policy.Snapshot {
 	for _, op := range s.Reads() {
 		rules = append(rules, op.rule(s.Cluster))
 	}
+	if s.PresetName() == AllReads && s.validSelection() && !slices.Contains(s.exclusions(), ReadsID) {
+		rules = append(rules, s.readsRule())
+	}
 	snapshot := policy.Effective(s.PreviewScope(source), rules...)
 	snapshot.Excluded = s.exclusions()
 	slices.Sort(snapshot.Excluded)
@@ -136,6 +142,8 @@ func (s Scope) Summary() string {
 	label := s.PresetName()
 	if label == Metadata {
 		label += " · account-wide + global"
+	} else if label == AllReads {
+		label += " · every read, secrets masked"
 	}
 	if s.Deny != "" {
 		label += " · limits applied"
@@ -187,7 +195,12 @@ func (s Scope) Without(ids []string) Scope {
 func (s Scope) Including(id string) (Scope, []string) {
 	next := s
 	next.Deny = strings.Join(slices.DeleteFunc(s.exclusions(), func(v string) bool { return v == id }), ",")
-	if _, ok := next.Rules("checkout").Lookup(id); !ok {
+	if id == ReadsID {
+		// This rule stands for every read, so nothing else is newly exposed.
+		next.Preset = AllReads
+		return next, []string{id}
+	}
+	if _, ok := next.Rules("checkout").Lookup(id); !ok && next.PresetName() == Diagnostics {
 		next.Preset = Metadata
 	}
 	var added []string
@@ -218,7 +231,7 @@ func (s Scope) Within(approved Scope) bool {
 	if s.ValidateLocal() != nil || approved.ValidateLocal() != nil ||
 		s.Profile != approved.Profile || s.Account != approved.Account || s.RoleID != approved.RoleID || s.Region != approved.Region ||
 		s.Cluster != "" && approved.Cluster != "*" && s.Cluster != approved.Cluster ||
-		s.PresetName() != approved.PresetName() && !(s.PresetName() == Diagnostics && approved.PresetName() == Metadata) {
+		presetRank(s.PresetName()) > presetRank(approved.PresetName()) {
 		return false
 	}
 	denied := s.exclusions()

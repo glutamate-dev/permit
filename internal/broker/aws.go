@@ -44,6 +44,18 @@ func (b AWS) runApproved(cmd []string) ([]byte, error) {
 	return b.checkedRead(cmd)
 }
 
+// maskedRead returns a catalogued read in full, without recognized secrets.
+func (b AWS) maskedRead(r aws.Read) ([]byte, error) {
+	if _, err := b.verifyIdentity(); err != nil {
+		return nil, err
+	}
+	data, err := b.call(r.Command...)
+	if err != nil {
+		return nil, err
+	}
+	return r.Masked(data)
+}
+
 // cmd must be constructed by the broker after validation.
 func (b AWS) checkedRead(cmd []string) ([]byte, error) {
 	if _, err := b.verifyIdentity(); err != nil {

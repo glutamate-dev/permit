@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// Any of these in a response means that more results exist.
+var nextPage = []string{"NextToken", "nextToken", "ContinuationToken", "NextContinuationToken", "Marker", "NextMarker",
+	"LastEvaluatedTableName", "IsTruncated", "HasMoreStreams", "NextPageToken", "nextPageToken"}
+
 type fieldSet map[string]fieldSet
 
 // A leaf admits only metadata scalars, never an unexpected map or free text.
@@ -72,7 +76,7 @@ func (op Operation) Project(data []byte) ([]byte, error) {
 	if len(omitted) > 0 {
 		result["_permitOmitted"] = slices.Sorted(maps.Keys(omitted))
 	}
-	for _, k := range []string{"NextToken", "nextToken", "ContinuationToken", "NextContinuationToken", "Marker", "NextMarker", "LastEvaluatedTableName", "IsTruncated", "HasMoreStreams", "NextPageToken", "nextPageToken"} {
+	for _, k := range nextPage {
 		if x := raw[k]; x != nil && x != "" && x != false {
 			result["_permitTruncated"] = true
 		}

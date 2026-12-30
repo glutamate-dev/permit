@@ -55,11 +55,15 @@ func HostCLI(s aws.Scope, ctx context.Context, home, cli string) Reader {
 		c, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		fixed := []string{"--profile", s.Profile, "--region", s.Region, "--no-cli-pager", "--no-paginate", "--output", "json", "--color", "off"}
-		if slices.Contains(args, "--max-items") || args[0] == "ecs" && args[1] == "list-services" {
-			// Only validated, bounded counts on catalogued single-result paginators.
+		paged := slices.ContainsFunc(args, func(arg string) bool {
+			return arg == "--max-items" || strings.HasPrefix(arg, "--max-items=")
+		})
+		services := args[0] == "ecs" && args[1] == "list-services" && !paged
+		if paged || services {
+			// Only bounded counts. The time and size limits apply as well.
 			fixed = slices.DeleteFunc(fixed, func(arg string) bool { return arg == "--no-paginate" })
 		}
-		if args[0] == "ecs" && args[1] == "list-services" {
+		if services {
 			// ECS defaults to ten names. Bound automatic pagination and keep
 			// continuation tokens out of client input and output.
 			args = append(args, "--page-size", "100", "--max-items", "100")
@@ -72,14 +76,17 @@ func HostCLI(s aws.Scope, ctx context.Context, home, cli string) Reader {
 		if write {
 			// A lost response to a forced deployment must never cause a retry.
 			cmd.Env = append(cmd.Env, "AWS_MAX_ATTEMPTS=1")
-			cmd.Stderr = &diagnostic
 		}
+		cmd.Stderr = &diagnostic
 		var out bounded.Output
 		cmd.Stdout = &out
 		cmd.WaitDelay = time.Second
 		if err := cmd.Run(); err != nil {
 			if write && c.Err() == nil && hostexec.RejectedWrite(err, &out, &diagnostic) {
 				return nil, changes.ErrWriteRejected
+			}
+			if code := hostexec.ErrorCode(&diagnostic); code != "" && c.Err() == nil {
+				return nil, fmt.Errorf("AWS %s %s failed with %s. Check the options and the role's permissions", args[0], args[1], code)
 			}
 			return nil, fmt.Errorf("AWS %s %s failed. Check host login, permissions, timeout or response size", args[0], args[1])
 		}

@@ -37,12 +37,15 @@ outside OpenTofu, so the plan stands.
 
 ## 3 · Every `aws` command
 
+Done: the catalog of all commands, a strict parser, masking, `permit explain`
+for any command and the `aws-reads` preset for sandboxed agents.
+
+- Try `aws-reads` on a real account and look for unmasked secrets and for reads
+  that are refused without need. This needs the operator's consent.
+- Add an `aws` wrapper for any shell, for people as well as agents.
+- Then let `aws-reads` replace the narrower presets and field projections.
 - Compare the parser with the real CLI offline, using
-  `--generate-cli-skeleton`.
-- Keep a golden file of all operation classes. No operation that AWS labels a
-  write may become a read without an explicit override.
-- Show that synthetic secrets never reach output or history.
-- This replaces today's presets, field projections and capability switches.
+  `--generate-cli-skeleton`, whenever the catalog changes.
 
 ## 4 · OpenTofu
 

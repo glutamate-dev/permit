@@ -115,7 +115,11 @@ func (b AWS) traced(t *audit.Trace) AWS {
 }
 
 func (b AWS) readAWS(r aws.Read, t *audit.Trace, out *audit.Outcome) ([]byte, error) {
-	data, err := b.traced(t).runApproved(r.Command)
+	run := func(b AWS) ([]byte, error) { return b.runApproved(r.Command) }
+	if r.Wide {
+		run = func(b AWS) ([]byte, error) { return b.maskedRead(r) }
+	}
+	data, err := run(b.traced(t))
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +129,13 @@ func (b AWS) readAWS(r aws.Read, t *audit.Trace, out *audit.Outcome) ([]byte, er
 		Unknown   []json.RawMessage
 		Truncated bool     `json:"_permitTruncated"`
 		Omitted   []string `json:"_permitOmitted"`
+	}
+	if r.Wide {
+		var page struct {
+			Truncated bool `json:"_permitTruncated"`
+		}
+		out.Partial = json.Unmarshal(data, &page) == nil && page.Truncated
+		return data, nil
 	}
 	if json.Unmarshal(data, &summary) == nil {
 		if strings.HasPrefix(r.Operation.Key, "ecs ") {

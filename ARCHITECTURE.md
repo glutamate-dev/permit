@@ -53,6 +53,8 @@ All paths in this table are under [internal/](internal).
 | Rule identity, decisions, scopes, snapshots and diffs | [policy](internal/policy) | Shared Go values and deterministic checks |
 | Effective authority and previews | [access](internal/access) | Compose reads and proposals, and compile each request |
 | AWS operations | [aws](internal/aws) | Grouped `rules_*.go` definitions, arguments, presets, projections and IAM template |
+| Every `aws` command | [aws/commands](internal/aws/commands), [aws/reads.go](internal/aws/reads.go) | Generated catalog, reviewed exceptions, strict parser and the `aws-reads` rule |
+| Secrets in responses | [aws/mask](internal/aws/mask) | AWS's sensitive fields plus names and formats |
 | Proposal and recovery decisions | [changes](internal/changes) | Strategy definitions, proposal grammar, approval, transition checks and receipts |
 | ECS changes | [aws/ecs](internal/aws/ecs) | Inspect state, prepare exact writes, check readiness and restoration |
 | Protected execution | [broker](internal/broker) | Bind authority, journal requests and run the review worker |
@@ -82,6 +84,15 @@ enter history. [permissions.go](internal/aws/permissions.go) applies the
 preset, exclusions and cluster restrictions. [request.go](internal/aws/request.go)
 normalizes allowed forms into canonical arguments. [projection.go](internal/aws/projection.go)
 filters the response before the client can query it.
+
+The `aws-reads` preset uses the catalog instead. Update it for a new AWS CLI
+with the [generator](internal/aws/commands/generate/main.go), which needs the
+CLI's Python package directory and AWS's service reference as JSON files.
+Review the diff of `commands.txt`, above all commands that became a `read`.
+Put exceptions with a reason into `overrides.txt`. A test fails if a read
+disagrees with AWS's access level or a changing verb without an entry there.
+Extend the synthetic secrets in the [mask tests](internal/aws/mask/mask_test.go)
+before changing a mask.
 
 Keep IDs stable and increment the affected rule or strategy revision when
 semantics change, including code-only changes. Test an allowed example,

@@ -42,12 +42,16 @@ repeat runs and waiting for resources. Permit does not rebuild any of that.
 
 ## Understanding a command
 
-Permit should understand every `aws` command, not a fixed list. Arguments are
-parsed with the service models inside the installed CLI, so parsing matches
-the version that runs. AWS publishes an access level for each operation, but
-marks `ssm GetParameter`, `sts GetSessionToken` and `ec2 GetPasswordData` as
-plain reads. A reviewed table corrects those. **Unknown operations count as
-changes.**
+Permit should understand every `aws` command, not a fixed list. It embeds one
+catalog of all commands and options, generated from a released AWS CLI. The
+installed models would match the CLI exactly, but they lack its renamed and
+custom commands, and a decision could then differ between two computers. With
+one catalog in Git, each new read shows up in review.
+
+AWS publishes an access level for each operation, but marks `ssm GetParameter`,
+`sts GetSessionToken` and `ec2 GetPasswordData` as plain reads, and some
+changes too. A command is a read only if that level and its name agree. A
+reviewed table holds the exceptions. **Unknown operations count as changes.**
 
 | Class | Example | Agent | Person |
 | --- | --- | --- | --- |

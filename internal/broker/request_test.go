@@ -54,7 +54,7 @@ func TestECSDiscoveryRoundTrip(t *testing.T) {
 		for _, tc := range []struct{ line, code, hint string }{
 			{"ecs describe-services --cluster demo", "usage", "--services"},
 			{"ecs describe-services --cluster demo --services " + arnPrefix + "service/other/secret", "scope", "ARN"},
-			{"ecs update-service --cluster demo --service secret", "policy", "Read-only"},
+			{"ecs update-service --cluster demo --service secret", "policy", "changes a lasting setting"},
 		} {
 			var problem *policy.Problem
 			err := proxy.Client(path, strings.Fields(tc.line), io.Discard)

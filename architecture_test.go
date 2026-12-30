@@ -15,12 +15,14 @@ import (
 func TestPermissionDependencies(t *testing.T) {
 	const project = "github.com/glutamate-dev/permit/internal/"
 	dependencies := map[string][]string{
-		"policy":  nil,
-		"aws":     {"policy"},
-		"changes": {"aws", "policy"},
-		"aws/ecs": {"aws", "changes", "policy"},
-		"access":  {"aws", "changes", "policy"},
-		"trail":   nil,
+		"policy":       nil,
+		"aws":          {"aws/commands", "aws/mask", "policy"},
+		"aws/commands": {"policy"},
+		"aws/mask":     nil,
+		"changes":      {"aws", "policy"},
+		"aws/ecs":      {"aws", "changes", "policy"},
+		"access":       {"aws", "changes", "policy"},
+		"trail":        nil,
 	}
 	for pkg, allowed := range dependencies {
 		t.Run(pkg, func(t *testing.T) {
