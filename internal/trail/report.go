@@ -66,6 +66,8 @@ type Report struct {
 	// History is the oldest moment that Permit's own records can reach.
 	History           time.Time `json:"historySince"`
 	UnreadableHistory int       `json:"unreadableHistory,omitempty"`
+	// Pipelines are IAM roles and users that the operator says belong to CI.
+	Pipelines []string `json:"pipelines,omitempty"`
 
 	Regions   []Coverage `json:"regions"`
 	Planned   []Match    `json:"planned"`
@@ -93,6 +95,13 @@ func Reconcile(r Report, events []Event, writes []Write) Report {
 		return again
 	})
 	slices.SortFunc(events, func(a, b Event) int { return b.At.Compare(a.At) })
+	for i, e := range events {
+		// A person in the console, a marked agent and OpenTofu keep their origin
+		// even when they use the pipeline's role.
+		if slices.Contains(r.Pipelines, e.principal) && (e.Origin == CLI || e.Origin == SDK || e.Origin == Workload) {
+			events[i].Origin = Pipeline
+		}
+	}
 	used := make([]bool, len(writes))
 	matched := map[string]int{}
 	// Events that carry Permit's app ID choose first.
@@ -158,13 +167,14 @@ var sections = []struct {
 }{
 	{"Changed directly, outside OpenTofu and Permit", []Origin{Agent, Console, CLI, SDK}, true},
 	{"Sent by Permit, but not in this Mac's history", []Origin{Permit}, true},
+	{"Changed by pipelines", []Origin{Pipeline}, true},
 	{"Changed by infrastructure code", []Origin{OpenTofu, CloudFormation}, true},
 	{"Changed by AWS services and running workloads", []Origin{Service, Workload}, false},
 }
 
 var labels = map[Origin]string{
 	Agent: "Coding agent", Permit: "Permit", Console: "AWS console", CLI: "AWS CLI, by a person or script", SDK: "SDK or another tool",
-	OpenTofu: "OpenTofu or Terraform", CloudFormation: "CloudFormation", Workload: "Workload", Service: "AWS service",
+	Pipeline: "CI pipeline", OpenTofu: "OpenTofu or Terraform", CloudFormation: "CloudFormation", Workload: "Workload", Service: "AWS service",
 }
 
 const maxRows = 12

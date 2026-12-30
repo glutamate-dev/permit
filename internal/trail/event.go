@@ -20,6 +20,7 @@ const (
 	Console        Origin = "console"
 	CLI            Origin = "cli"
 	SDK            Origin = "sdk"
+	Pipeline       Origin = "pipeline"
 	OpenTofu       Origin = "opentofu"
 	CloudFormation Origin = "cloudformation"
 	Workload       Origin = "workload"
@@ -40,6 +41,7 @@ type Event struct {
 	Resources []string  `json:"resources,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	left      reason
+	principal string // the IAM role or user, without a session name
 	cluster   string // of an ECS service update
 	target    string
 }
@@ -76,6 +78,9 @@ type record struct {
 				UserName string `json:"userName"`
 			} `json:"sessionIssuer"`
 			InstanceRole string `json:"ec2RoleDelivery"`
+			Web          struct {
+				Provider string `json:"federatedProvider"`
+			} `json:"webIdFederationData"`
 		} `json:"sessionContext"`
 	} `json:"userIdentity"`
 }
@@ -146,6 +151,7 @@ func (r record) event() (Event, bool) {
 	}
 	e.Origin, e.Tool = r.origin()
 	e.Who = r.who(e.Origin)
+	e.principal, _, _ = strings.Cut(r.who(Workload), "/")
 	switch {
 	case e.Service == "signin" || e.Service == "sts" || r.Type == "AwsConsoleSignIn" || slices.Contains(signIns, e.Service+" "+e.Action):
 		e.left = signIn
@@ -226,6 +232,8 @@ func (r record) origin() (Origin, string) {
 		return Permit, ""
 	case tool != "":
 		return Agent, tool
+	case slices.ContainsFunc(pipelineLogins, func(host string) bool { return strings.HasSuffix(id.Session.Web.Provider, host) }):
+		return Pipeline, ""
 	case strings.Trim(string(r.FromConsole), `"`) == "true", r.Type == "AwsConsoleSignIn", r.Type == "AwsConsoleAction",
 		contains("console.amazonaws.com", "signin.amazonaws.com", "AWS Internal"), strings.HasPrefix(strings.TrimPrefix(agent, "["), "Mozilla/"):
 		return Console, ""
@@ -237,6 +245,10 @@ func (r record) origin() (Origin, string) {
 	}
 	return SDK, ""
 }
+
+// Hosted pipelines log in with an identity token from one of these issuers.
+// AWS checks the token, so this is stronger evidence than a user agent.
+var pipelineLogins = []string{"oidc-provider/gitlab.com", "oidc-provider/token.actions.githubusercontent.com"}
 
 // The AWS CLI adds one of these codes to its feature list when it runs
 // inside a coding agent. See botocore/useragent.py in the AWS CLI source.

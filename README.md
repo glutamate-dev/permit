@@ -542,6 +542,7 @@ Mac and has no independent integrity guarantee.
 ```sh
 permit reconcile
 permit reconcile --since 30d --focus
+permit reconcile --pipeline deploy-role,ci-user
 permit reconcile --profile audit --account 123456789012 --region eu-central-1
 permit reconcile --json
 ```
@@ -552,6 +553,7 @@ in the account and sorts them.
 | Group | Meaning |
 | --- | --- |
 | Changed directly | A coding agent, the console, the AWS CLI or an SDK |
+| Changed by pipelines | GitLab or GitHub logins, and roles named with `--pipeline` |
 | Changed by infrastructure code | OpenTofu, Terraform or CloudFormation |
 | Changed by AWS services and workloads | Automation inside the account |
 | Planned in Permit | Fits an approved change set in this Mac's history |
@@ -584,6 +586,11 @@ cannot show that nothing else changed.
   objects, are not included.
 - CloudTrail can deliver events late, so Permit waits 20 minutes before it
   calls a change missing. Its own history covers 30 days.
+
+Permit recognizes a pipeline that logs in with an identity token from
+gitlab.com or GitHub Actions. For any other pipeline, name its IAM role or user
+with `--pipeline`. Console use, marked agents and OpenTofu keep their own group
+even under that role.
 
 Names of people, roles and resources appear in the output. Request parameters,
 IP addresses and access keys are dropped while reading. Sign-ins, logins of

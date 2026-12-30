@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,25 +23,29 @@ import (
 	"github.com/glutamate-dev/permit/internal/trail"
 )
 
-const ReconcileUsage = "permit reconcile [--since 7d] [--focus] [--region NAME,...] [--profile NAME --account ID --region NAME,...] [--json]"
+const ReconcileUsage = "permit reconcile [--since 7d] [--focus] [--pipeline ROLE,...] [--region NAME,...] [--profile NAME --account ID --region NAME,...] [--json]"
 
 // globalRegion records changes to IAM and other services without a region.
 const globalRegion = "us-east-1"
 
+var iamName = regexp.MustCompile(`^[\w+=.@-]{1,64}$`)
+
 type reconcileOptions struct {
 	since            time.Duration
 	regions          []string
+	pipelines        []string
 	profile, account string
 	json, focus      bool
 }
 
 func parseReconcile(args []string) (reconcileOptions, error) {
 	var o reconcileOptions
-	var since, regions string
+	var since, regions, pipelines string
 	fs := flag.NewFlagSet("reconcile", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&since, "since", "7d", "")
 	fs.StringVar(&regions, "region", "", "")
+	fs.StringVar(&pipelines, "pipeline", "", "")
 	fs.StringVar(&o.profile, "profile", "", "")
 	fs.StringVar(&o.account, "account", "", "")
 	fs.BoolVar(&o.json, "json", false, "")
@@ -60,6 +65,12 @@ func parseReconcile(args []string) (reconcileOptions, error) {
 		if len(r) > 64 || !aws.RegionName.MatchString(r) || slices.Contains(o.regions[:i], r) {
 			return o, usage
 		}
+	}
+	if pipelines != "" {
+		o.pipelines = strings.Split(pipelines, ",")
+	}
+	if slices.ContainsFunc(o.pipelines, func(name string) bool { return !iamName.MatchString(name) }) {
+		return o, usage
 	}
 	explicit := o.profile != "" || o.account != ""
 	if fs.NArg() != 0 || explicit && (o.profile == "" || o.account == "" || len(o.regions) == 0) {
@@ -130,7 +141,7 @@ func reconcile(args []string, w, status io.Writer) error {
 	}
 	report := trail.Reconcile(trail.Report{
 		Account: suffix, Since: since, Until: until, Regions: coverage,
-		History: until.Add(-audit.Lifetime), UnreadableHistory: unreadable,
+		History: until.Add(-audit.Lifetime), UnreadableHistory: unreadable, Pipelines: o.pipelines,
 	}, events, writes)
 	if o.json {
 		err = json.NewEncoder(w).Encode(report)

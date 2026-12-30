@@ -18,6 +18,10 @@ const (
 
 func person() string { return fmt.Sprintf(role, "sam") }
 
+func web(provider string) string {
+	return fmt.Sprintf(`{"type":"AssumedRole","arn":"arn:aws:sts::000000000000:assumed-role/Deploy/job","sessionContext":{"sessionIssuer":{"userName":"Deploy"},"webIdFederationData":{"federatedProvider":%q}}}`, provider)
+}
+
 type fake struct {
 	id, source, name, agent, identity, extra string
 	at                                       time.Time
@@ -90,6 +94,10 @@ func TestOrigins(t *testing.T) {
 		"code elsewhere":      {fake{agent: fmt.Sprintf(cliAgent, "", " app/AN")}, CLI, "", "Admin/sam"},
 		"Terraform provider":  {fake{agent: "APN/1.0 HashiCorp/1.0 Terraform/1.12.5 (+https://www.terraform.io) terraform-provider-aws/6.0 aws-sdk-go-v2/1.39"}, OpenTofu, "", "Admin/sam"},
 		"tofu from an agent":  {fake{agent: "APN/1.0 HashiCorp/1.0 Terraform/1.12.5 aws-sdk-go-v2/1.39 m/AN"}, OpenTofu, "Claude Code", "Admin/sam"},
+		"GitLab login":        {fake{agent: fmt.Sprintf(cliAgent, "", ""), identity: web("arn:aws:iam::000000000000:oidc-provider/gitlab.com")}, Pipeline, "", "Deploy/job"},
+		"GitHub login":        {fake{agent: "Boto3/1.40", identity: web("arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com")}, Pipeline, "", "Deploy/job"},
+		"tofu in a pipeline":  {fake{agent: "HashiCorp/1.0 Terraform/1.12.5", identity: web("arn:aws:iam::000000000000:oidc-provider/gitlab.com")}, OpenTofu, "", "Deploy/job"},
+		"other web login":     {fake{agent: "Boto3/1.40", identity: web("arn:aws:iam::000000000000:oidc-provider/notgitlab.com.example")}, SDK, "", "Deploy/job"},
 		"console session":     {fake{agent: "AWS Internal", extra: `,"sessionCredentialFromConsole":"true"`}, Console, "", "Admin/sam"},
 		"console browser":     {fake{agent: "Mozilla/5.0 (Macintosh)"}, Console, "", "Admin/sam"},
 		"script":              {fake{agent: "Boto3/1.40 md/Botocore#1.40 lang/python#3.15"}, SDK, "", "Admin/sam"},
@@ -279,5 +287,30 @@ func TestOperations(t *testing.T) {
 	}
 	if !seen["UpdateService"] {
 		t.Error("Permit's own writes are not covered")
+	}
+}
+
+func TestPipelines(t *testing.T) {
+	deploy := fmt.Sprintf(strings.ReplaceAll(role, "Admin", "Deploy"), "job-7")
+	cli := fmt.Sprintf(cliAgent, "", "")
+	events := parse(t,
+		fake{id: "job", agent: cli, identity: deploy},
+		fake{id: "user", agent: cli, identity: `{"type":"IAMUser","userName":"gitlab"}`},
+		fake{id: "browser", agent: "Mozilla/5.0", identity: deploy},
+		fake{id: "agent", agent: fmt.Sprintf(cliAgent, ",AN", ""), identity: deploy},
+		fake{id: "person", agent: cli},
+	)
+	r := Reconcile(Report{Account: "0000", Until: now, Pipelines: []string{"Deploy", "gitlab"}}, events, nil)
+	got := map[string]Origin{}
+	for _, e := range r.Unplanned {
+		got[e.ID] = e.Origin
+	}
+	for id, want := range map[string]Origin{"job": Pipeline, "user": Pipeline, "browser": Console, "agent": Agent, "person": CLI} {
+		if got[id] != want {
+			t.Errorf("%s: %s", id, got[id])
+		}
+	}
+	if text := r.Text(); !strings.Contains(text, "Changed by pipelines · 2") || !strings.Contains(text, "outside OpenTofu and Permit · 3") {
+		t.Error(text)
 	}
 }
