@@ -14,6 +14,8 @@ const ConsoleUsage = `Permit  ·  Plan, check and audit AWS access
   permit doctor                Check tools, scope, identity and denial rules
   permit status [--since 24h] [--events | --request ID] [--json]
                                Summarize recent local broker sessions
+  permit reconcile [--since 7d] [--region NAME,...] [--json]
+                               Compare CloudTrail with Permit's own changes
   permit inspect SERVICE OPERATION [OPTIONS]
                                Run one filtered read and print JSON
   permit rules [--diff] [--json]  Review effective or changed rules

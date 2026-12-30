@@ -14,11 +14,13 @@ propose changes, and you approve one exact plan in your own terminal.
   services from one reviewed plan with readiness checks and rollback.
 - [Activity](#review-saved-activity) · See what was requested, decided,
   executed and returned, linked by request ID.
+- [Reconcile](#reconcile-with-cloudtrail) · See who changed what in the account
+  and how, from CloudTrail, including changes that bypassed Permit.
 - [Shared rules](#share-an-aws-setup-draft) · Commit a `.permit.json` that can
   narrow access and never widen it.
 
-**What comes next** is a CloudTrail report of who changed what and how, every
-`aws` command, and lasting changes through OpenTofu. The
+**What comes next** is every `aws` command, and lasting changes through
+OpenTofu. The
 [roadmap](ROADMAP.md) has the order and the [design](DESIGN.md) the reasons.
 The [architecture guide](ARCHITECTURE.md) maps commands to code.
 
@@ -527,13 +529,59 @@ host reviews.
 Activity events exclude prompts, raw arguments, arbitrary result values,
 task versions, reviewer feedback and credentials. A
 [private recovery record](#manual-rollback) alongside the journal contains
-the approved plan including versions. Setup, doctor, previews and client-side
-formatting are outside this record.
+the approved plan including versions. Setup, doctor, reconcile, previews and
+client-side formatting are outside this record.
 
 Recording failures stop protected work. When opening a session, Permit
 prunes closed files older than 30 days or beyond a 1 GiB history budget,
 oldest first. Active files can exceed this budget. History stays on this
 Mac and has no independent integrity guarantee.
+
+### Reconcile with CloudTrail
+
+```sh
+permit reconcile
+permit reconcile --since 30d --region eu-central-1,us-east-1
+permit reconcile --profile audit --account 123456789012 --region eu-central-1
+permit reconcile --json
+```
+
+Run this in your own terminal. It reads the changes that CloudTrail recorded
+in the account and sorts them.
+
+| Group | Meaning |
+| --- | --- |
+| Changed directly | A coding agent, the console, the AWS CLI or an SDK |
+| Changed by infrastructure code | OpenTofu, Terraform or CloudFormation |
+| Changed by AWS services and workloads | Automation inside the account |
+| Planned in Permit | Fits an approved change set in this Mac's history |
+| Sent by Permit, not in this history | Another Mac, or history that is gone |
+| MISSING | AWS accepted it from Permit, but CloudTrail has no record |
+| Not checked | Too recent, or outside the covered regions and times |
+
+The default is the last 7 days in the checkout's region and `us-east-1`, where
+AWS records IAM changes. The limit is 90 days. The login needs
+`cloudtrail:LookupEvents` in addition to the policy from `permit policy`. The
+command checks the account first and changes nothing. AWS allows two lookups
+per second for each region, so 10,000 changes take about two minutes. One
+report reads up to 20,000 changes per region. If a region is cut short or
+fails, the report says which period it covers and the command exits with an
+error.
+
+**What the report cannot show**
+
+- Origins come from the user agent, which the caller controls. They describe
+  ordinary use and do not stop someone from hiding. The AWS CLI names ten
+  coding agents. An agent that calls an SDK looks like any other script.
+- A planned change is a *likely* match by service, cluster, region and time.
+- Only the listed regions are covered. Data events, such as writes to S3
+  objects, are not included.
+- CloudTrail can deliver events late, so Permit waits 20 minutes before it
+  calls a change missing. Its own history covers 30 days.
+
+Names of people, roles and resources appear in the output. Request parameters,
+IP addresses and access keys are dropped while reading. The report is not
+saved, and the lookup itself is not part of Permit's history.
 
 ### Local trust boundary
 

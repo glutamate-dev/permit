@@ -56,6 +56,7 @@ All paths in this table are under [internal/](internal).
 | Proposal and recovery decisions | [changes](internal/changes) | Strategy definitions, proposal grammar, approval, transition checks and receipts |
 | ECS changes | [aws/ecs](internal/aws/ecs) | Inspect state, prepare exact writes, check readiness and restoration |
 | Protected execution | [broker](internal/broker) | Bind authority, journal requests and run the review worker |
+| Changes seen by CloudTrail | [trail](internal/trail), [broker/reconcile.go](internal/broker/reconcile.go) | Sort events by origin and match them to sent writes. The broker reads the pages |
 | Host client | [broker/internal](internal/broker/internal) | Trusted process environment and the AWS CLI |
 | Local files | [settings](internal/settings), [audit](internal/audit) | Private approvals, review records, typed history, reports and retention |
 | Operator switches | [settings/access.go](internal/settings/access.go), [cli](internal/cli/access.go), [console](internal/console/access.go) | Capabilities, rule exclusions and the Permissions page |
@@ -66,8 +67,8 @@ All paths in this table are under [internal/](internal).
 direction is from the user interfaces through the broker to policy and `aws`.
 Go restricts imports of `broker/internal` to the broker tree. The ECS strategy
 receives narrow functions from [strategies.go](internal/broker/strategies.go).
-The broker owns the credentials, client and timers. Keep `policy`, `access`
-and `changes` independent of files, subprocesses, networks and the UI.
+The broker owns the credentials, client and timers. Keep `policy`, `access`,
+`changes` and `trail` independent of files, subprocesses, networks and the UI.
 [The dependency test](architecture_test.go) checks the production imports
 of these packages. Update the shared
 [agent instructions](internal/session/guidance.go) when changing commands.
@@ -159,6 +160,13 @@ Resource records are split into bounded chunks. Credential material, raw command
 Names and change counts can still be sensitive. The separate private recovery
 record needs the actual versions for an inverse operation. Closed records
 are pruned by age and size. Local files provide no independent tamper evidence.
+
+`permit reconcile` holds complete CloudTrail records only while
+[Parse](internal/trail/event.go) reduces them to names. It takes the target of
+each sent write from the recovery record, because a session's scope can change
+after a proposal. Any gap in the evidence, such as an unread page, makes a
+write *not checked* and never *missing*. Every request from the broker carries
+the app ID `permit` in its user agent.
 
 ## Verify a change
 

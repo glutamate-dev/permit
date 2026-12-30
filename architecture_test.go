@@ -20,6 +20,7 @@ func TestPermissionDependencies(t *testing.T) {
 		"changes": {"aws", "policy"},
 		"aws/ecs": {"aws", "changes", "policy"},
 		"access":  {"aws", "changes", "policy"},
+		"trail":   nil,
 	}
 	for pkg, allowed := range dependencies {
 		t.Run(pkg, func(t *testing.T) {

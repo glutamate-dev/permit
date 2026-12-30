@@ -7,7 +7,7 @@ tool.
 | # | Milestone | Result | Status |
 | --- | --- | --- | --- |
 | 1 | Focus | AWS only. Existing reads and ECS changes still work | Done |
-| 2 | `permit reconcile` | A read-only CloudTrail report on who changed what and how | Next |
+| 2 | `permit reconcile` | A read-only CloudTrail report on who changed what and how | Built, live run pending |
 | 3 | Every `aws` command | Parser, classes, masking and a wrapper for any shell | Depends on 2 |
 | 4 | OpenTofu | Confined plan and apply, bound to one approval | Depends on 2 |
 | 5 | One-off operations | `permit propose`, starting with ECS restart and scale | |
@@ -18,13 +18,16 @@ tool.
 This tests the idea before anything is built on it. **If almost nothing
 changes outside OpenTofu, rethink the rest.**
 
+`permit reconcile` works against synthetic events and a loopback server. The
+live run decides what happens next.
+
 - Query changes only. CloudTrail allows two lookups per second for each
   account and region, and keeps 90 days.
 - Sort changes by origin (agent, person, OpenTofu, console, SDK or service)
   and into *planned*, *unplanned* and *missing*.
-- Check whether an ID set through `AWS_SDK_UA_APP_ID` shows up in CloudTrail.
-  If it does not, match by operation, resource, role and time and report those
-  as *likely*.
+- Check whether the ID set through `AWS_SDK_UA_APP_ID` shows up in CloudTrail.
+  Every request now carries `permit`. If it shows up, tag each write with its
+  change set. Until then, matches by service, cluster and time are *likely*.
 - A live run needs the operator's consent and a profile. Develop with
   synthetic events for each kind of caller, paging, throttling and gaps.
 

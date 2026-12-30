@@ -110,7 +110,8 @@ result is released. If recording fails, protected work stops.
 
 Its own record is not enough, because people and tools also use AWS directly.
 `permit reconcile` compares CloudTrail with Permit's history and sorts changes
-into *planned*, *unplanned* and *missing*. An evidence export then lists the
+into *planned*, *unplanned* and *missing*. A gap in either record is reported
+as *not checked*. An evidence export then lists the
 reason, approver, rule results, exceptions, outcome and gaps for a period. It
 supports change-management and logging controls and certifies nothing.
 

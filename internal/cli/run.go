@@ -29,6 +29,8 @@ func Run(args []string) error {
 		return local(args)
 	case "status":
 		return status(args[1:], os.Stdout)
+	case "reconcile":
+		return reconcile(args[1:], os.Stdout, os.Stderr)
 	case "rules":
 		return Rules(args[1:], os.Stdout)
 	case "explain":
