@@ -72,7 +72,7 @@ func main() {
 	out := flag.String("out", "internal/aws/commands", "package directory")
 	flag.Parse()
 	labels, authorized := readReference(*reference)
-	overrides, extra := readOverrides(filepath.Join(*out, "overrides.txt"))
+	overrides, extra, open := readOverrides(filepath.Join(*out, "overrides.txt"))
 	models := readModels(filepath.Join(*cli, "botocore", "data"))
 	options := readOptions(filepath.Join(*cli, "data", "ac.index"))
 
@@ -101,6 +101,14 @@ func main() {
 		for _, m := range extra[key] {
 			masks, used["mask."+key] = append(masks, m), true
 		}
+		var shown []string
+		for _, m := range open[key] {
+			i := slices.Index(masks, m)
+			if i < 0 {
+				log.Fatalf("%s does not hide %s", key, m)
+			}
+			masks, shown, used["unmask."+key] = slices.Delete(slices.Clone(masks), i, i+1), append(shown, m), true
+		}
 		text := c.Command + " " + class + " " + mark
 		if class == "read" {
 			for _, o := range options[c.Parent+"."+c.Command] {
@@ -109,11 +117,17 @@ func main() {
 			for _, m := range masks {
 				text += " !" + m
 			}
+			for _, m := range shown {
+				text += " ~" + m // compared with the reviewed list by a golden test
+			}
 		}
 		lines = append(lines, line{strings.TrimPrefix(c.Parent, "aws."), text})
 	}
 	for key := range extra {
 		overrides["mask."+key] = "mask"
+	}
+	for key := range open {
+		overrides["unmask."+key] = "unmask"
 	}
 	for key := range overrides {
 		if !used[key] {
@@ -363,11 +377,11 @@ func readOptions(index string) map[string][]string {
 	return found
 }
 
-func readOverrides(name string) (map[string]string, map[string][]string) {
+func readOverrides(name string) (classes map[string]string, extra, open map[string][]string) {
 	f, err := os.Open(name)
 	check(err)
 	defer f.Close()
-	found, masks := map[string]string{}, map[string][]string{}
+	found, masks, unmasked := map[string]string{}, map[string][]string{}, map[string][]string{}
 	lines := bufio.NewScanner(f)
 	for lines.Scan() {
 		text, _, _ := strings.Cut(lines.Text(), "#")
@@ -376,9 +390,12 @@ func readOverrides(name string) (map[string]string, map[string][]string) {
 			continue
 		}
 		class := words[0]
-		if class == "mask" && len(words) > 2 {
-			key := strings.Join(words[1:len(words)-1], ".")
-			masks[key] = append(masks[key], words[len(words)-1])
+		if (class == "mask" || class == "unmask") && len(words) > 2 {
+			key, into := strings.Join(words[1:len(words)-1], "."), masks
+			if class == "unmask" {
+				into = unmasked
+			}
+			into[key] = append(into[key], words[len(words)-1])
 			continue
 		}
 		key := strings.Join(words[1:], ".")
@@ -388,7 +405,7 @@ func readOverrides(name string) (map[string]string, map[string][]string) {
 		found[key] = class
 	}
 	check(lines.Err())
-	return found, masks
+	return found, masks, unmasked
 }
 
 func decode(name string, target any) {

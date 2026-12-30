@@ -24,7 +24,7 @@ const ConsoleUsage = `Permit  ·  Plan, check and audit AWS access
                                Print an IAM policy template for review
   permit codex|claude|sh       Launch with whatever access is switched on
   permit local codex|claude|sh [task]
-  permit shell-init --local
+  permit shell-init --local|--aws
                                Print Bash/Zsh functions for native sessions
 
 Native sessions require macOS and an AWS CLI v2 profile.

@@ -22,7 +22,14 @@ func AWSHelpRequest(args []string) bool {
 
 func Client(dir string, args []string, w io.Writer) error {
 	if AWSHelpRequest(args) {
-		return clientHelp(dir, args, w)
+		if dir == "" {
+			return Help(nil, args, w)
+		}
+		rules, err := SessionRules(dir)
+		if err != nil {
+			return err
+		}
+		return Help(&rules, args, w)
 	}
 	if !filepath.IsAbs(dir) {
 		return ipc.ErrUnavailable
@@ -111,16 +118,13 @@ func cataloguedHelp(args []string, w io.Writer) error {
 	return err
 }
 
-func clientHelp(dir string, args []string, w io.Writer) error {
+// Help describes the reads that the rules allow, or all of them without rules.
+func Help(rules *policy.Snapshot, args []string, w io.Writer) error {
 	// A shell outside a session gets the full catalog.
 	cluster := "*"
 	reads := aws.Scope{Cluster: cluster, Preset: aws.Metadata}.Reads()
-	hasScope := dir != ""
+	hasScope := rules != nil
 	if hasScope {
-		rules, err := SessionRules(dir)
-		if err != nil {
-			return err
-		}
 		cluster = aws.LabelCluster(rules.ScopeOf("aws").Cluster)
 		reads = aws.Scope{Cluster: cluster, Preset: aws.Metadata}.Reads()
 		for key := range reads {

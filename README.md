@@ -12,6 +12,8 @@ propose changes, and you approve one exact plan in your own terminal.
   [every read](#allow-every-read) with recognized secrets masked. An identity
   check precedes each live service call.
   [Preview a request offline](#preview-an-aws-request-offline).
+- [`aws` in any shell](#use-permit-for-aws-in-any-shell) · Record your own
+  commands, confirm changes before they run and hold agents to their rules.
 - [Approved ECS changes](#approved-ecs-changes) · Scale, restart or deploy
   services from one reviewed plan with readiness checks and rollback.
 - [Activity](#review-saved-activity) · See what was requested, decided,
@@ -21,8 +23,7 @@ propose changes, and you approve one exact plan in your own terminal.
 - [Shared rules](#share-an-aws-setup-draft) · Commit a `.permit.json` that can
   narrow access and never widen it.
 
-**What comes next** is Permit for `aws` commands in any shell, and lasting
-changes through OpenTofu. The
+**What comes next** is lasting changes through OpenTofu. The
 [roadmap](ROADMAP.md) has the order and the [design](DESIGN.md) the reasons.
 The [architecture guide](ARCHITECTURE.md) maps commands to code.
 
@@ -321,6 +322,8 @@ a read only if AWS's published access level and its name both say so, or if a
   AWS marks as sensitive, environment variables, user data, names such as
   `password` or `token`, and common key formats. A secret in an ordinary
   description or tag can still reach the agent and its model provider.
+- Step Functions definitions are shown although AWS marks them as sensitive as
+  a whole. Permit masks only the secrets that it recognizes in them.
 - Names stay visible, such as those of environment variables. `_permitMasked`
   lists the affected fields.
 - Use full option names. Permit refuses shortened ones, `file://` values and
@@ -398,6 +401,55 @@ printf 'ecs api desired=3\necs worker desired=0\n' |
 The preview reports the rollout and recovery revisions, host approval and
 zero-count requirements. Only live inspection can determine whether restoring
 the previous count would return a target to zero.
+
+### Use Permit for `aws` in any shell
+
+Outside a session, a wrapper can stand in front of the AWS CLI. Look at what
+it prints, then add the second line to your `~/.zshrc` or `~/.bashrc`.
+
+```sh
+permit shell-init --aws
+eval "$(permit shell-init --aws)"
+```
+
+It puts a private folder with an `aws` link first on PATH. Scripts and agents
+that you start from that shell inherit it. Remove the line to stop using it.
+
+| Who runs `aws` | What happens |
+| --- | --- |
+| You, reading or signing in | Runs unchanged with your own login and is recorded |
+| You, changing something | Permit shows the command and asks first |
+| You, deleting or granting access | You type the operation's name to continue |
+| A coding agent | The rules of this checkout apply, as in a session |
+| A script without a terminal | Treated like an agent |
+
+```text
+Permit · aws rds delete-db-instance deletes something
+
+  aws rds delete-db-instance --db-instance-identifier demo
+  profile "staging" · region "eu-central-1"
+
+Type delete-db-instance to continue:
+```
+
+- **This is a guardrail and not a lock.** An agent with your login can call the
+  real AWS CLI by its full path, use an SDK or hide its marker. CloudTrail
+  still shows such changes. Use a [session](#aws-reads) or a separate IAM role
+  to prevent them.
+- Permit recognizes an agent by the environment variables that the AWS CLI
+  also uses, such as `CLAUDECODE`. An agent without one counts as you if it has
+  a terminal.
+- An agent in a checkout without `permit setup` cannot use `aws` at all.
+- An unattended script, such as a cron job, can call `/opt/homebrew/bin/aws`
+  directly.
+- `permit status` lists your commands under *Terminal*, one entry per folder
+  and day. It shows the operation and whether it succeeded, never options,
+  results or the account.
+- If Permit cannot write its history, changes stop. Your reads still run.
+- `permit reconcile` does not yet connect your confirmed changes with
+  CloudTrail. They appear as AWS CLI changes.
+- Commands that this version does not know, including your own CLI aliases, ask
+  for a confirmation. The CLI's prompt mode is switched off.
 
 ### Use your usual agent commands
 

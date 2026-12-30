@@ -3,6 +3,7 @@ package awscli
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -15,8 +16,8 @@ import (
 )
 
 func TrustedCLI() (string, error) {
-	cli, err := exec.LookPath("aws")
-	if err != nil || !slices.Contains(session.AWSPaths, cli) {
+	cli := session.FindAWS(os.Getenv("HOME"))
+	if !slices.Contains(session.AWSPaths, cli) {
 		return "", errors.New("expected a trusted AWS CLI v2 at /opt/homebrew/bin/aws or /usr/local/bin/aws")
 	}
 	return cli, nil

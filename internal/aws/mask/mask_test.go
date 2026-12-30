@@ -40,6 +40,8 @@ func TestSecretsNeverLeave(t *testing.T) {
 		"json in a string":     {"ecs describe-services", `{"policy":"{\"clientSecret\":\"SECRET\",\"n\":12345678901234567890}"}`, "12345678901234567890"},
 		"second json string":   {"ecs describe-services", `{"items":[{"p":"{\"password\":\"SECRET\"}"},{"p":"{\"password\":\"SECRET\"}"}]}`, "items"},
 		"deeper json":          {"ecs describe-services", `{"p":"{\"q\":\"{\\\"password\\\":\\\"SECRET\\\"}\"}"}`, "q"},
+		"workflow":             {"stepfunctions describe-state-machine", `{"name":"demo","definition":"{\"StartAt\":\"Call\",\"States\":{\"Call\":{\"Type\":\"Task\",\"Resource\":\"arn:aws:states:::ecs:runTask.sync\",\"Parameters\":{\"Overrides\":{\"ContainerOverrides\":[{\"Environment\":[{\"Name\":\"MODE\",\"Value\":\"SECRET\"}]}]},\"Headers\":{\"Authorization\":\"Basic SECRET\",\"x-api-key\":\"SECRET\",\"X-Trace\":\"Bearer SECRET\"},\"Payload\":{\"clientSecret\":\"SECRET\",\"url\":\"https://u:SECRET@example.com/\",\"password.$\":\"$.db.password\"}}}}}"}`, `$.db.password`},
+		"workflow comment":     {"stepfunctions describe-state-machine", `{"name":"demo","definition":"{\"States\":{}}","description":"SECRET"}`, "States"},
 		"private key":          {"ecs describe-services", `{"x":"-----BEGIN RSA PRIVATE KEY-----\nSECRET\n-----END RSA PRIVATE KEY-----"}`, "x"},
 		"cut private key":      {"ecs describe-services", `{"x":"-----BEGIN PRIVATE KEY-----\nSECRET"}`, "x"},
 		"presigned link":       {"ecs describe-services", `{"x":"https://b.s3.amazonaws.com/k?X-Amz-Signature=SECRET&X-Amz-Expires=60"}`, "X-Amz-Expires=60"},

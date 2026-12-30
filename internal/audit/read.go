@@ -8,12 +8,14 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/glutamate-dev/permit/internal/aws"
 	"github.com/glutamate-dev/permit/internal/changes"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
 type pendingRequest struct {
 	action string
+	change bool // confirmed by a person
 	calls  int
 	open   string
 }
@@ -104,7 +106,7 @@ func summarize(f *os.File, timeline bool, request, change string) (SessionSummar
 			seen[id] = true
 			d := e.Decision
 			if d.Effect == policy.Allow || d.Effect == policy.Review {
-				pending[id] = &pendingRequest{action: d.Action}
+				pending[id] = &pendingRequest{action: d.Action, change: d.ID == aws.DirectChange}
 			} else {
 				if d.Effect == policy.Invalid {
 					s.Invalid++
@@ -136,7 +138,9 @@ func summarize(f *os.File, timeline bool, request, change string) (SessionSummar
 				return ErrHistory
 			}
 			if e.Status == "ok" {
-				if !strings.HasPrefix(p.action, "changes ") {
+				if p.change {
+					s.Writes++
+				} else if !strings.HasPrefix(p.action, "changes ") {
 					s.Reads++
 				}
 				if e.Partial {
@@ -155,6 +159,13 @@ func summarize(f *os.File, timeline bool, request, change string) (SessionSummar
 	})
 	if s.Start.IsZero() {
 		return s, false, ErrHistory
+	}
+	if s.Provider == "direct" {
+		s.State = "recorded"
+		// A running command holds a read lock of its own.
+		if len(pending) > 0 && syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			active, s.State = true, "active"
+		}
 	}
 	if err != nil {
 		s.State = "incomplete"

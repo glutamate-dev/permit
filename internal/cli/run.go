@@ -43,16 +43,29 @@ func Run(args []string) error {
 	if args[0] == "local" {
 		return local(args[1:])
 	}
+	if args[0] == "aws" && ipc.ClientDir() == "" && !proxy.AWSHelpRequest(args[1:]) {
+		return Direct(args[1:])
+	}
 	if args[0] == "aws" {
 		return proxy.Client(ipc.ClientDir(), args[1:], os.Stdout)
 	}
 	if args[0] == "shell-init" {
-		if len(args) != 2 || args[1] != "--local" {
-			return errors.New("usage: permit shell-init --local")
+		if len(args) != 2 || args[1] != "--local" && args[1] != "--aws" {
+			return errors.New("usage: permit shell-init --local|--aws")
 		}
 		exe, err := os.Executable()
 		if err != nil {
 			return err
+		}
+		if args[1] == "--aws" {
+			if ipc.ClientDir() != "" {
+				return nil // a session has its own client on PATH
+			}
+			home, _, err := session.LocalPaths()
+			if err != nil {
+				return err
+			}
+			return session.InstallWrapper(os.Stdout, home, exe)
 		}
 		return session.ShellInit(os.Stdout, exe)
 	}

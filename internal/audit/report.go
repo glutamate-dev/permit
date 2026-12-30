@@ -73,6 +73,8 @@ func (i SessionInfo) valid() bool {
 	switch i.Provider {
 	case "session":
 		return (scoped || i.Account == "" && i.Region == "") && slices.Contains(policy.Launchers, i.Agent)
+	case "direct":
+		return (scoped || i.Account == "" && i.Region == "") && slices.Contains([]string{"person", "agent", "script", "claude", "codex"}, i.Agent)
 	case "":
 		return scoped && (slices.Contains(policy.Launchers, i.Agent) || i.Agent == "console" || i.Agent == "inspect")
 	}
@@ -156,6 +158,9 @@ func scopeText(scope policy.Scope) string {
 
 // Name what a session could reach when it started.
 func (i SessionInfo) reach() string {
+	if i.Provider == "direct" && i.Agent == "person" {
+		return "own login"
+	}
 	if i.Account == "" {
 		return "No access"
 	}
@@ -180,7 +185,8 @@ func (r Report) Text() string {
 		out.WriteString("No recorded activity in this window.\n")
 		return out.String()
 	}
-	labels := map[string]string{"sh": "Zsh", "codex": "Codex", "claude": "Claude Code", "inspect": "Inspect", "console": "Console"}
+	labels := map[string]string{"sh": "Zsh", "codex": "Codex", "claude": "Claude Code", "inspect": "Inspect", "console": "Console",
+		"person": "Terminal", "agent": "Agent", "script": "Script"}
 	for _, s := range r.Sessions {
 		fmt.Fprintf(&out, "\n%s  %s · %s · %s · %s\n", s.Last.Format("02 Jan 15:04"), labels[s.Agent], s.Project, s.reach(), s.State)
 		fmt.Fprintf(&out, "  %s · %d blocked", Quantity(s.Reads, "read"), s.Blocked)

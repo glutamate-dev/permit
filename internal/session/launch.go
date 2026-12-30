@@ -16,7 +16,7 @@ permit local --save --profile NAME --account ID --region REGION [--cluster NAME]
 permit local --show
 permit local --profile NAME --account ID --region REGION [--cluster NAME] [--role-id ID] [--preset NAME] [--deny IDS] codex|claude|sh [task]
 permit aws help
-permit shell-init --local
+permit shell-init --local|--aws
 Codex    --model/-m, --no-alt-screen, resume [--last|ID], exec [--json]
 Claude   --model, --effort, --continue/-c, --resume/-r [ID], --print/-p,
          --output-format, --verbose, --name/-n
@@ -45,7 +45,7 @@ func protectedPaths(home string) ([]string, error) {
 	// Protect the host CLI even if a login shell reorders PATH. The broker
 	// executes it outside the child sandbox with its own clean environment.
 	targets = append(targets, AWSPaths...)
-	if cli, err := exec.LookPath("aws"); err == nil && filepath.IsAbs(cli) {
+	if cli := FindAWS(home); cli != "" {
 		targets = append(targets, cli)
 	}
 	return ResolvePaths(targets)

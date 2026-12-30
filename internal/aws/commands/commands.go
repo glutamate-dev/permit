@@ -187,6 +187,9 @@ func find(parent, name string) (Command, bool) {
 			c.Masks = append(c.Masks, mask)
 			continue
 		}
+		if field[0] == '~' {
+			continue // a reviewed note that AWS hides this field
+		}
 		c.Options = append(c.Options, option(field))
 	}
 	return c, true

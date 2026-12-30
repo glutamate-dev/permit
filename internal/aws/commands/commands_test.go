@@ -58,6 +58,38 @@ func TestReadsAreReviewed(t *testing.T) {
 	})
 }
 
+// A field that AWS marks as sensitive is shown only after review.
+func TestShownFieldsAreReviewed(t *testing.T) {
+	raw, err := os.ReadFile("overrides.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewed, shown []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(line, "unmask "); ok {
+			reviewed = append(reviewed, rest)
+		}
+	}
+	for parent, body := range sections() {
+		for _, line := range strings.Split(body, "\n") {
+			for _, field := range strings.Fields(line) {
+				if path, ok := strings.CutPrefix(field, "~"); ok {
+					shown = append(shown, parent+" "+strings.Fields(line)[0]+" "+path)
+				}
+			}
+		}
+	}
+	slices.Sort(reviewed)
+	slices.Sort(shown)
+	if !slices.Equal(reviewed, shown) || len(shown) != 2 {
+		t.Error(shown, reviewed)
+	}
+	c, _ := Lookup([]string{"stepfunctions", "describe-state-machine"})
+	if slices.Contains(c.Masks, "definition") || !slices.Contains(c.Masks, "description") {
+		t.Error(c.Masks)
+	}
+}
+
 func TestClasses(t *testing.T) {
 	for name, want := range map[string]Class{
 		"ecs describe-services": Read, "rds describe-db-instances": Read, "iam list-roles": Read, "ec2 describe-instances": Read,
@@ -165,5 +197,29 @@ func TestManualPaging(t *testing.T) {
 		if c.Bound(5); !slices.Equal(c.args, []string{"--max-items=5"}) {
 			t.Error(name, c.args)
 		}
+	}
+}
+
+func TestLocate(t *testing.T) {
+	for line, want := range map[string]Class{
+		"ec2 describe-instances": Read, "--region eu-central-1 ec2 --profile=x describe-instances --filters a": Read,
+		"s3 rm s3://demo/x": Delete, "s3 --debug rm s3://demo/x": Delete, "--no-paginate s3 rm s3://demo/x": Delete,
+		"--no-pag --prof x s3 rm s3://demo/x": Delete, "ec2 --out json terminate-instances --instance-ids i": Delete,
+		"ecs update-service --service help": Configuration, "lambda delete-function --function-name help": Delete,
+		"configure set region x": Local, "sso login --profile x": Local, "sts assume-role": Credential, "logs tail /x": Data,
+		"ecs wait services-stable": Read, "whoami": Unknown, "ec2 invent-things": Unknown, "--unknown s3 ls": Unknown, "--cli-auto-prompt": Unknown,
+	} {
+		if c, runs := Locate(strings.Fields(line)); !runs || c.Class != want {
+			t.Errorf("%s: %s %v", line, c.Class, runs)
+		}
+	}
+	for _, line := range []string{"", "help", "--version", "ec2", "configure", "ec2 help", "ec2 terminate-instances help", "s3 rm help", "--help"} {
+		if c, runs := Locate(strings.Fields(line)); runs {
+			t.Errorf("%q runs %+v", line, c)
+		}
+	}
+	// "help" is only a request for help as the last word.
+	if _, runs := Locate(strings.Fields("ec2 terminate-instances help --instance-ids i")); !runs {
+		t.Error("not checked")
 	}
 }

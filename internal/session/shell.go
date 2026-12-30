@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/glutamate-dev/permit/internal/settings"
 )
 
 // Static, reviewable functions work in Bash and Zsh. Even if the executable
@@ -21,6 +24,38 @@ func ShellInit(w io.Writer, exe string) error {
 		}
 	}
 	return nil
+}
+
+// InstallWrapper links aws to Permit in a private directory and prints the
+// line that puts it first on PATH. Programs started from that shell inherit it.
+func InstallWrapper(w io.Writer, home, exe string) error {
+	if !filepath.IsAbs(exe) || strings.ContainsAny(exe+home, "\r\n") {
+		return errors.New("expected an absolute Permit path")
+	}
+	if err := settings.CheckDir(home, true); err != nil {
+		return err
+	}
+	dir := WrapperDir(home)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	link := filepath.Join(dir, "aws")
+	if target, err := os.Readlink(link); err != nil || target != exe {
+		if st, err := os.Lstat(link); err == nil && st.Mode()&os.ModeSymlink == 0 {
+			return errors.New("unexpected file in place of Permit's aws link")
+		}
+		next := fmt.Sprintf("%s.%d", link, os.Getpid())
+		if err := os.Symlink(exe, next); err != nil {
+			return err
+		}
+		if err := os.Rename(next, link); err != nil {
+			os.Remove(next)
+			return err
+		}
+	}
+	quoted := "'" + strings.ReplaceAll(dir, "'", "'\\''") + "'"
+	_, err := fmt.Fprintf(w, "case \":$PATH:\" in *:%s:*) ;; *) export PATH=%s:\"$PATH\" ;; esac\n", quoted, quoted)
+	return err
 }
 
 // Forward common workflow arguments without letting a CLI switch change

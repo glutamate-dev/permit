@@ -38,11 +38,13 @@ outside OpenTofu, so the plan stands.
 ## 3 · Every `aws` command
 
 Done: the catalog of all commands, a strict parser, masking, `permit explain`
-for any command and the `aws-reads` preset for sandboxed agents.
+for any command, the `aws-reads` preset and an `aws` wrapper for any shell. A
+first live run of 70 reads found no unmasked secret and no needless refusal.
 
-- Try `aws-reads` on a real account and look for unmasked secrets and for reads
-  that are refused without need. This needs the operator's consent.
-- Add an `aws` wrapper for any shell, for people as well as agents.
+- Connect changes that a person confirmed in the wrapper with CloudTrail, so
+  that `permit reconcile` can list them as planned.
+- Review the other fields that AWS marks as sensitive as a whole, such as
+  Bedrock flow definitions.
 - Then let `aws-reads` replace the narrower presets and field projections.
 - Compare the parser with the real CLI offline, using
   `--generate-cli-skeleton`, whenever the catalog changes.

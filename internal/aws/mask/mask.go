@@ -88,7 +88,7 @@ type masker struct {
 
 var (
 	// The end of a field name that usually holds a secret itself.
-	secretField = regexp.MustCompile(`(?i)(password|passwd|passphrase|passcode|secret|secret_?string|secret_?binary|secret_?key|secret_?access_?key|private_?key|shared_?key|auth_?key|api_?key|encryption_?key|signing_?key|(access|auth|refresh|session|bearer|id|security|api|bot|oauth|user|login)_?token|credentials?|connection_?string)$`)
+	secretField = regexp.MustCompile(`(?i)(password|passwd|passphrase|passcode|secret|secret[_-]?string|secret[_-]?binary|secret[_-]?key|secret[_-]?access[_-]?key|private[_-]?key|shared[_-]?key|auth[_-]?key|api[_-]?key|encryption[_-]?key|signing[_-]?key|(access|auth|refresh|session|bearer|id|security|api|bot|oauth|user|login)[_-]?token|credentials?|connection[_-]?string|authorization|cookie)$`)
 	// Environment variables and settings use looser names.
 	secretName = regexp.MustCompile(`(?i)(pass|pwd|secret|token|credential|private|api_?key|auth|dsn|_key$|^key$|salt|signature|webhook|database_?url|connection|_uri$)`)
 	// Containers whose values are configuration that people write by hand.
@@ -231,7 +231,14 @@ var parts = []*regexp.Regexp{
 	regexp.MustCompile(`(X-Amz-(?:Signature|Security-Token|Credential)=)([^&\s"']+)()`),
 	regexp.MustCompile(`(?i)arn:aws[^\s"',]+|(\\?["']?[a-z0-9_.-]*(?:password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|credentials?)\\?["']?\s*[=:]\s*\\?["']?)([^\s"'\\,;&}]{4,})()`),
 	regexp.MustCompile(`(?i)(\bauthorization\\?["']?\s*[:=]\s*\\?["']?(?:basic|bearer)\s+)([^\s"'\\]+)()`),
+	regexp.MustCompile(`(?i)(\bbearer\s+)([a-z0-9._~+/=-]{12,})()`),
 	regexp.MustCompile(`(?i)(--?(?:password|token|secret|api-key)[ =])([^\s"']+)()`),
+}
+
+// String masks one text outside a response.
+func String(text string) string {
+	m := masker{found: map[string]bool{}}
+	return m.text(text, "", 0)
 }
 
 func (m *masker) text(text, path string, depth int) string {

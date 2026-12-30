@@ -54,6 +54,7 @@ All paths in this table are under [internal/](internal).
 | Effective authority and previews | [access](internal/access) | Compose reads and proposals, and compile each request |
 | AWS operations | [aws](internal/aws) | Grouped `rules_*.go` definitions, arguments, presets, projections and IAM template |
 | Every `aws` command | [aws/commands](internal/aws/commands), [aws/reads.go](internal/aws/reads.go) | Generated catalog, reviewed exceptions, strict parser and the `aws-reads` rule |
+| `aws` outside a session | [cli/direct.go](internal/cli/direct.go), [broker/direct.go](internal/broker/direct.go), [session/caller.go](internal/session/caller.go) | Recognize the caller, confirm a change, run the real CLI and share one history file per folder and day |
 | Secrets in responses | [aws/mask](internal/aws/mask) | AWS's sensitive fields plus names and formats |
 | Proposal and recovery decisions | [changes](internal/changes) | Strategy definitions, proposal grammar, approval, transition checks and receipts |
 | ECS changes | [aws/ecs](internal/aws/ecs) | Inspect state, prepare exact writes, check readiness and restoration |

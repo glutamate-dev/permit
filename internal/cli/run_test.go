@@ -18,7 +18,7 @@ func TestRemovedModes(t *testing.T) {
 		"status --demo":                    audit.StatusUsage,
 		"local --demo sh":                  session.Usage,
 		"local --demo codex --version":     session.Usage,
-		"shell-init --local --demo":        "usage: permit shell-init --local",
+		"shell-init --local --demo":        "usage: permit shell-init --local|--aws",
 		"run sh":                           Usage,
 		"kubectl get pods":                 Usage,
 		"git push origin main":             Usage,
@@ -27,8 +27,8 @@ func TestRemovedModes(t *testing.T) {
 		"observe":                          Usage,
 		"run --online codex":               Usage,
 		"_inside sh":                       Usage,
-		"shell-init":                       "usage: permit shell-init --local",
-		"shell-init --online":              "usage: permit shell-init --local",
+		"shell-init":                       "usage: permit shell-init --local|--aws",
+		"shell-init --online":              "usage: permit shell-init --local|--aws",
 	} {
 		if err := Run(strings.Fields(line)); err == nil || err.Error() != want {
 			t.Errorf("%s: %v", line, err)

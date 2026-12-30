@@ -20519,9 +20519,9 @@ delete-state-machine-version delete w
 describe-activity read r activity-arn+
 describe-execution data R
 describe-map-run read r map-run-arn+
-describe-state-machine read r state-machine-arn+ included-data !definition !description !variableReferences
+describe-state-machine read r state-machine-arn+ included-data !description !variableReferences ~definition
 describe-state-machine-alias read r state-machine-alias-arn+ !description
-describe-state-machine-for-execution read r execution-arn+ included-data !definition !variableReferences
+describe-state-machine-for-execution read r execution-arn+ included-data !variableReferences ~definition
 get-activity-task configuration w
 get-execution-history data R
 list-activities read r max-results next-token starting-token page-size max-items

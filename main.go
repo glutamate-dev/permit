@@ -8,15 +8,21 @@ import (
 	"path/filepath"
 
 	"github.com/glutamate-dev/permit/internal/cli"
+	"github.com/glutamate-dev/permit/internal/ipc"
 	"github.com/glutamate-dev/permit/internal/policy"
 )
 
 func main() {
 	args := os.Args[1:]
+	run := cli.Run
 	if alias := filepath.Base(os.Args[0]); alias == "aws" {
-		args = append([]string{alias}, args...)
+		if ipc.ClientDir() == "" {
+			run = cli.Direct
+		} else {
+			args = append([]string{alias}, args...)
+		}
 	}
-	if err := cli.Run(args); err != nil {
+	if err := run(args); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			os.Exit(exit.ExitCode())

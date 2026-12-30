@@ -1,6 +1,7 @@
 # Reviewed exceptions to the rules in generate/main.go. Each line is a class,
 # a command and a reason. "SERVICE *" covers the reads of a whole service.
-# "mask" adds a response field that AWS does not mark as sensitive.
+# "mask" adds a response field that AWS does not mark as sensitive. "unmask"
+# shows one that AWS does. Names and formats of secrets are still masked in it.
 #
 # read           runs for an agent, with secrets masked
 # data           returns stored content or personal data
@@ -197,3 +198,8 @@ local update
 mask lambda get-function Code.Location
 mask ec2 describe-vpn-connections VpnConnections[].CustomerGatewayConfiguration
 mask ec2 describe-vpn-connections VpnConnections[].Options.TunnelOptions[].PreSharedKey
+
+# AWS marks the whole workflow as sensitive. An agent cannot investigate a
+# failed run without its states, and the text is JSON that masking can search.
+unmask stepfunctions describe-state-machine definition
+unmask stepfunctions describe-state-machine-for-execution definition
