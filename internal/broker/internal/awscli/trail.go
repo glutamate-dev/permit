@@ -12,14 +12,18 @@ import (
 	"github.com/glutamate-dev/permit/internal/broker/internal/hostexec"
 )
 
-// Changes returns one batch of recorded changes, newest first. Only the
-// token from the previous batch varies between calls. The response holds
+// Changes returns one batch of recorded changes, newest first, for one
+// operation or for all when it is empty. CloudTrail filters by one attribute. The response holds
 // complete CloudTrail records, so callers must reduce it at once.
-func Changes(ctx context.Context, home, cli string, s aws.Scope, since, until time.Time, token string) ([]byte, error) {
+func Changes(ctx context.Context, home, cli string, s aws.Scope, since, until time.Time, operation, token string) ([]byte, error) {
 	c, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+	filter := "AttributeKey=ReadOnly,AttributeValue=false"
+	if operation != "" {
+		filter = "AttributeKey=EventName,AttributeValue=" + operation
+	}
 	args := []string{"--profile", s.Profile, "--region", s.Region, "--no-cli-pager", "--output", "json", "--color", "off",
-		"cloudtrail", "lookup-events", "--lookup-attributes", "AttributeKey=ReadOnly,AttributeValue=false",
+		"cloudtrail", "lookup-events", "--lookup-attributes", filter,
 		"--start-time", since.UTC().Format(time.RFC3339), "--end-time", until.UTC().Format(time.RFC3339),
 		"--page-size", "50", "--max-items", "100"}
 	if token != "" {

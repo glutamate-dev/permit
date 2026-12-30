@@ -1,0 +1,52 @@
+package trail
+
+import (
+	"strings"
+	"time"
+)
+
+// Operations are the changes that a focused report looks up by name. In a
+// busy account automation records far more changes than CloudTrail lets anyone
+// read, such as task updates and image uploads. The list covers deployments,
+// networking, data stores, access and keys. It is a selection, and a report
+// must say so.
+var Operations = strings.Fields(`
+UpdateService CreateService DeleteService RegisterTaskDefinition DeregisterTaskDefinition StopTask ExecuteCommand
+CreateCluster DeleteCluster UpdateCluster ModifyCluster PutClusterCapacityProviders UpdateCapacityProvider
+ModifyDBInstance ModifyDBCluster CreateDBInstance DeleteDBInstance RebootDBInstance CreateDBCluster DeleteDBCluster
+FailoverDBCluster ModifyDBParameterGroup ModifyDBClusterParameterGroup CreateDBSnapshot PauseCluster ResumeCluster
+AuthorizeSecurityGroupIngress AuthorizeSecurityGroupEgress RevokeSecurityGroupIngress RevokeSecurityGroupEgress
+ModifySecurityGroupRules CreateSecurityGroup DeleteSecurityGroup CreateVpcEndpoint CreateRoute ReplaceRoute DeleteRoute
+CreateSubnet CreateNatGateway AllocateAddress RunInstances TerminateInstances StopInstances StartInstances
+RebootInstances ModifyInstanceAttribute CreateLaunchTemplateVersion ModifyLaunchTemplate ModifyVolume DeleteVolume
+CreateAutoScalingGroup UpdateAutoScalingGroup DeleteAutoScalingGroup StartInstanceRefresh PutScalingPolicy
+RegisterScalableTarget DeregisterScalableTarget CreateLoadBalancer DeleteLoadBalancer ModifyLoadBalancerAttributes
+CreateListener ModifyListener DeleteListener CreateRule ModifyRule DeleteRule CreateTargetGroup ModifyTargetGroup
+ModifyTargetGroupAttributes DeleteTargetGroup SetSecurityGroups
+CreateFunction20150331 UpdateFunctionCode20150331v2 UpdateFunctionConfiguration20150331v2 DeleteFunction20150331
+AddPermission20150331v2 CreateDeployment UpdateStateMachine
+CreateBucket DeleteBucket PutBucketPolicy DeleteBucketPolicy PutBucketPublicAccessBlock PutBucketAcl
+PutBucketLifecycle PutBucketCors PutBucketEncryption PutBucketVersioning
+PutRule PutTargets RemoveTargets DisableRule EnableRule CreateSchedule UpdateSchedule DeleteSchedule
+CreateSecret PutSecretValue UpdateSecret DeleteSecret RestoreSecret RotateSecret PutParameter DeleteParameter
+SendCommand StartSession CreateQueue DeleteQueue SetQueueAttributes PurgeQueue CreateTopic DeleteTopic Subscribe
+SetTopicAttributes CreateTable DeleteTable UpdateTimeToLive UpdateContinuousBackups CreateStream UpdateShardCount
+CreateReplicationGroup ModifyReplicationGroup DeleteReplicationGroup ModifyCacheCluster RebootCacheCluster
+ModifyCacheParameterGroup CreateRepository DeleteRepository PutLifecyclePolicy SetRepositoryPolicy BatchDeleteImage
+CreateKey PutKeyPolicy ScheduleKeyDeletion DisableKey CreateLogGroup DeleteLogGroup PutRetentionPolicy
+PutSubscriptionFilter PutMetricFilter PutDashboard StopLogging DeleteTrail UpdateTrail PutEventSelectors
+CreateStack UpdateStack DeleteStack CreateChangeSet ExecuteChangeSet
+CreateUserPoolClient UpdateUserPool UpdateUserPoolClient AdminCreateUser AdminDeleteUser AdminSetUserPassword
+CreateRole DeleteRole UpdateRole UpdateAssumeRolePolicy AttachRolePolicy DetachRolePolicy PutRolePolicy
+DeleteRolePolicy CreatePolicy CreatePolicyVersion SetDefaultPolicyVersion DeletePolicy DeletePolicyVersion
+CreateUser DeleteUser CreateLoginProfile UpdateLoginProfile DeactivateMFADevice CreateAccessKey UpdateAccessKey
+DeleteAccessKey AttachUserPolicy PutUserPolicy AddUserToGroup CreateInstanceProfile AddRoleToInstanceProfile
+CreateOpenIDConnectProvider CreateServiceLinkedRole CreateAccountAssignment CreateHostedZone DeleteHostedZone
+CreateDistribution CreateDistributionWithTags UpdateDistribution DeleteDistribution CreateInvalidation
+RequestCertificate UpdateWebACL TagResource UntagResource`)
+
+// Cut says that one operation has more events than a focused lookup reads.
+type Cut struct {
+	Operation string    `json:"operation"`
+	Since     time.Time `json:"since"`
+}

@@ -13,8 +13,8 @@ func TestReconcileOptions(t *testing.T) {
 	if err != nil || o.since != 7*24*time.Hour || o.regions != nil || o.json {
 		t.Fatal(o, err)
 	}
-	o, err = parseReconcile(strings.Fields("--since 30d --profile audit --account 000000000000 --region eu-central-1,us-east-1 --json"))
-	if err != nil || o.since != 30*24*time.Hour || !slices.Equal(o.regions, []string{"eu-central-1", "us-east-1"}) || o.profile != "audit" || !o.json {
+	o, err = parseReconcile(strings.Fields("--since 30d --profile audit --account 000000000000 --region eu-central-1,us-east-1 --json --focus"))
+	if err != nil || !o.focus || o.since != 30*24*time.Hour || !slices.Equal(o.regions, []string{"eu-central-1", "us-east-1"}) || o.profile != "audit" || !o.json {
 		t.Fatal(o, err)
 	}
 	for _, line := range []string{"extra", "--since 0d", "--since -1h", "--since 91d", "--since 2161h", "--since soon", "--since d", "--since 99999999999999d",

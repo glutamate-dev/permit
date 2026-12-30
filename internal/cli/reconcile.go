@@ -22,7 +22,7 @@ import (
 	"github.com/glutamate-dev/permit/internal/trail"
 )
 
-const ReconcileUsage = "permit reconcile [--since 7d] [--region NAME,...] [--profile NAME --account ID --region NAME,...] [--json]"
+const ReconcileUsage = "permit reconcile [--since 7d] [--focus] [--region NAME,...] [--profile NAME --account ID --region NAME,...] [--json]"
 
 // globalRegion records changes to IAM and other services without a region.
 const globalRegion = "us-east-1"
@@ -31,7 +31,7 @@ type reconcileOptions struct {
 	since            time.Duration
 	regions          []string
 	profile, account string
-	json             bool
+	json, focus      bool
 }
 
 func parseReconcile(args []string) (reconcileOptions, error) {
@@ -44,6 +44,7 @@ func parseReconcile(args []string) (reconcileOptions, error) {
 	fs.StringVar(&o.profile, "profile", "", "")
 	fs.StringVar(&o.account, "account", "", "")
 	fs.BoolVar(&o.json, "json", false, "")
+	fs.BoolVar(&o.focus, "focus", false, "")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -111,7 +112,11 @@ func reconcile(args []string, w, status io.Writer) error {
 	until := time.Now().UTC().Truncate(time.Second)
 	since := until.Add(-o.since)
 	fmt.Fprintf(status, "Reading recorded changes from CloudTrail in %s\n", strings.Join(o.regions, ", "))
-	events, coverage, err := broker.RecordedChanges(ctx, home, s, o.regions, since, until, func(total int) {
+	var operations []string
+	if o.focus {
+		operations = trail.Operations
+	}
+	events, coverage, err := broker.RecordedChanges(ctx, home, s, o.regions, operations, since, until, func(total int) {
 		fmt.Fprintf(status, "\r  %d changes so far", total)
 	})
 	fmt.Fprintln(status)

@@ -7,7 +7,7 @@ tool.
 | # | Milestone | Result | Status |
 | --- | --- | --- | --- |
 | 1 | Focus | AWS only. Existing reads and ECS changes still work | Done |
-| 2 | `permit reconcile` | A read-only CloudTrail report on who changed what and how | Built, live run pending |
+| 2 | `permit reconcile` | A read-only CloudTrail report on who changed what and how | Done |
 | 3 | Every `aws` command | Parser, classes, masking and a wrapper for any shell | Depends on 2 |
 | 4 | OpenTofu | Confined plan and apply, bound to one approval | Depends on 2 |
 | 5 | One-off operations | `permit propose`, starting with ECS restart and scale | |
@@ -18,16 +18,20 @@ tool.
 This tests the idea before anything is built on it. **If almost nothing
 changes outside OpenTofu, rethink the rest.**
 
-`permit reconcile` works against synthetic events and a loopback server. The
-live run decides what happens next.
+The first live run showed that people, pipelines and agents do change AWS
+outside OpenTofu, so the plan stands.
 
 - Query changes only. CloudTrail allows two lookups per second for each
   account and region, and keeps 90 days.
 - Sort changes by origin (agent, person, OpenTofu, console, SDK or service)
   and into *planned*, *unplanned* and *missing*.
-- Check whether the ID set through `AWS_SDK_UA_APP_ID` shows up in CloudTrail.
-  Every request now carries `permit`. If it shows up, tag each write with its
-  change set. Until then, matches by service, cluster and time are *likely*.
+- CloudTrail keeps the ID set through `AWS_SDK_UA_APP_ID`. Every request
+  carries `permit`. Next, tag each write with its change set. Until then,
+  matches by service, cluster and time are *likely*.
+- CloudTrail also keeps the AWS CLI's coding agent marker.
+- A busy account records more automated changes than the lookup can read.
+  `--focus` looks up selected operations. Reading a trail's own log files
+  would cover everything.
 - A live run needs the operator's consent and a profile. Develop with
   synthetic events for each kind of caller, paging, throttling and gaps.
 

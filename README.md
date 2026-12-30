@@ -541,7 +541,7 @@ Mac and has no independent integrity guarantee.
 
 ```sh
 permit reconcile
-permit reconcile --since 30d --region eu-central-1,us-east-1
+permit reconcile --since 30d --focus
 permit reconcile --profile audit --account 123456789012 --region eu-central-1
 permit reconcile --json
 ```
@@ -562,11 +562,17 @@ in the account and sorts them.
 The default is the last 7 days in the checkout's region and `us-east-1`, where
 AWS records IAM changes. The limit is 90 days. The login needs
 `cloudtrail:LookupEvents` in addition to the policy from `permit policy`. The
-command checks the account first and changes nothing. AWS allows two lookups
-per second for each region, so 10,000 changes take about two minutes. One
-report reads up to 20,000 changes per region. If a region is cut short or
-fails, the report says which period it covers and the command exits with an
+command checks the account first and changes nothing. If a region is cut
+short or fails, the report says what it covers and the command exits with an
 error.
+
+**Use `--focus` for a busy account or a long period.** AWS allows two lookups
+per second for each region, so 10,000 changes take about two minutes, and one
+report reads at most 20,000 per region. Automation alone can record that many
+in a day. `--focus` looks up about 200 operations by name instead, up to 5,000
+events each. They cover deployments, networking, data stores, access and
+keys. [The list](internal/trail/focus.go) is a selection, so a focused report
+cannot show that nothing else changed.
 
 **What the report cannot show**
 
@@ -580,7 +586,8 @@ error.
   calls a change missing. Its own history covers 30 days.
 
 Names of people, roles and resources appear in the output. Request parameters,
-IP addresses and access keys are dropped while reading. The report is not
+IP addresses and access keys are dropped while reading. Sign-ins, logins of
+your app's own users and reads that AWS marks as changes are only counted. The report is not
 saved, and the lookup itself is not part of Permit's history.
 
 ### Local trust boundary

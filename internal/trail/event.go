@@ -39,10 +39,20 @@ type Event struct {
 	Who       string    `json:"who"`
 	Resources []string  `json:"resources,omitempty"`
 	Error     string    `json:"error,omitempty"`
-	signIn    bool
+	left      reason
 	cluster   string // of an ECS service update
 	target    string
 }
+
+// reason says why an event is only counted. AWS marks all of these as changes.
+type reason int
+
+const (
+	listed  reason = iota
+	signIn         // logging in or taking a role changes no resource
+	appUser        // sign-ups and logins from an app's own users, without an AWS identity
+	readOp         // named like a read, such as appflow ListConnectors
+)
 
 type record struct {
 	ID          string          `json:"eventID"`
@@ -75,8 +85,12 @@ var (
 	sourcePattern   = regexp.MustCompile(`^([a-z0-9.-]{1,64})\.amazonaws\.com$`)
 	regionPattern   = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 	workloadPattern = regexp.MustCompile(`^(i-[0-9a-f]{8,17}|[0-9a-f]{32})$`) // EC2 instance or ECS task
+	readName        = regexp.MustCompile(`^(BatchGet|Describe|Get|List)[A-Z]`)
 	tokenPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+/=_-]*$`)
 )
+
+// IAM Identity Center also records real changes, such as CreateAccountAssignment.
+var signIns = []string{"sso Authenticate", "sso CreateToken", "sso Federate", "sso Logout", "sso-oauth CreateToken"}
 
 // Parse reads one page of LookupEvents output. Records that cannot be
 // understood are counted, so a report can state what it left out.
@@ -132,8 +146,14 @@ func (r record) event() (Event, bool) {
 	}
 	e.Origin, e.Tool = r.origin()
 	e.Who = r.who(e.Origin)
-	// Logging in or taking a role changes no resource.
-	e.signIn = e.Service == "signin" || e.Service == "sts" || r.Type == "AwsConsoleSignIn"
+	switch {
+	case e.Service == "signin" || e.Service == "sts" || r.Type == "AwsConsoleSignIn" || slices.Contains(signIns, e.Service+" "+e.Action):
+		e.left = signIn
+	case r.Identity.Type == "Unknown" && r.Identity.Arn == "" && r.Identity.Account == "":
+		e.left = appUser
+	case readName.MatchString(e.Action):
+		e.left = readOp
+	}
 	if e.Service == "ecs" && e.Action == "UpdateService" {
 		var p struct{ Cluster, Service string }
 		if json.Unmarshal(r.Parameters, &p) == nil {

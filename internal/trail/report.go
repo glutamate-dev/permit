@@ -2,6 +2,7 @@ package trail
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,20 @@ type Coverage struct {
 	Complete   bool      `json:"complete"`
 	Problem    string    `json:"problem,omitempty"`
 	Unreadable int       `json:"unreadable,omitempty"`
+	// Operations counts the names looked up. Zero means every change.
+	Operations int   `json:"operations,omitempty"`
+	Cuts       []Cut `json:"cuts,omitempty"`
+}
+
+// reaches reports whether the lookup would have returned this write's event.
+func (c Coverage) reaches(w Write) bool {
+	since := c.Since
+	for _, cut := range c.Cuts {
+		if cut.Operation == "UpdateService" {
+			since = cut.Since
+		}
+	}
+	return c.Region == w.Region && c.Unreadable == 0 && !w.From.Add(-slack).Before(since)
 }
 
 type Report struct {
@@ -60,6 +75,8 @@ type Report struct {
 	Unchecked []Write    `json:"unchecked"`
 	Failed    []Event    `json:"failed"`
 	SignIns   int        `json:"signIns"`
+	AppUsers  int        `json:"appUsers"`
+	Reads     int        `json:"reads"`
 }
 
 // Reconcile sorts every event into exactly one list and every write into
@@ -95,8 +112,12 @@ func Reconcile(r Report, events []Event, writes []Write) Report {
 	for _, e := range events {
 		i, planned := matched[e.ID]
 		switch {
-		case e.signIn:
+		case e.left == signIn:
 			r.SignIns++
+		case e.left == appUser:
+			r.AppUsers++
+		case e.left == readOp:
+			r.Reads++
 		case e.Error != "":
 			r.Failed = append(r.Failed, e)
 		case planned:
@@ -109,9 +130,7 @@ func Reconcile(r Report, events []Event, writes []Write) Report {
 		if used[i] {
 			continue
 		}
-		covered := slices.ContainsFunc(r.Regions, func(c Coverage) bool {
-			return c.Region == w.Region && c.Unreadable == 0 && !w.From.Add(-slack).Before(c.Since)
-		})
+		covered := slices.ContainsFunc(r.Regions, func(c Coverage) bool { return c.reaches(w) })
 		switch {
 		case !covered || !w.Until.Before(r.Until.Add(-Settle)):
 			r.Unchecked = append(r.Unchecked, w)
@@ -150,6 +169,9 @@ var labels = map[Origin]string{
 
 const maxRows = 12
 
+// Pipelines and SDKs number their sessions. One row covers all runs.
+var runNumber = regexp.MustCompile(`[0-9]{6,}`)
+
 type row struct {
 	who, action string
 	count       int
@@ -163,11 +185,22 @@ func (r Report) Text() string {
 	fmt.Fprintf(&out, "Permit · AWS changes in account …%s · %s to %s UTC\n", r.Account, r.Since.UTC().Format(stamp), r.Until.UTC().Format(stamp))
 	for _, c := range r.Regions {
 		fmt.Fprintf(&out, "  %s · ", c.Region)
+		if c.Operations > 0 {
+			fmt.Fprintf(&out, "only %d selected operations · ", c.Operations)
+		}
 		switch {
 		case c.Complete:
 			out.WriteString("complete")
 		case !c.Since.Before(r.Until):
 			fmt.Fprintf(&out, "NOT CHECKED · %s", c.Problem)
+		case len(c.Cuts) > 0:
+			out.WriteString("INCOMPLETE, too many events for")
+			for i, cut := range c.Cuts {
+				if i > 0 {
+					out.WriteByte(',')
+				}
+				fmt.Fprintf(&out, " %s before %s", cut.Operation, cut.Since.UTC().Format(stamp))
+			}
 		default:
 			fmt.Fprintf(&out, "INCOMPLETE, covers changes since %s · %s", c.Since.UTC().Format(stamp), c.Problem)
 		}
@@ -217,7 +250,8 @@ func (r Report) Text() string {
 			fmt.Fprintf(&out, "  %s  %s · ecs %s · %s\n", w.From.UTC().Format(stamp), w.Change, w.Name, w.Region)
 		}
 	}
-	fmt.Fprintf(&out, "\nLeft out · %d failed attempts · %d sign-ins and role sessions\n", len(r.Failed), r.SignIns)
+	fmt.Fprintf(&out, "\nLeft out · %d failed attempts · %d sign-ins and role sessions · %d logins of app users · %d reads that AWS marks as changes\n",
+		len(r.Failed), r.SignIns, r.AppUsers, r.Reads)
 	out.WriteString("Origins rely on what each client reports. Other regions and data events, such as S3 object writes, are not covered. Use --json for every change.\n")
 	return out.String()
 }
@@ -232,9 +266,9 @@ func (r Report) writeOrigin(out *strings.Builder, o Origin, detail bool) {
 			continue
 		}
 		total++
-		who := e.Who
+		who := runNumber.ReplaceAllString(e.Who, "*")
 		if e.Tool != "" {
-			who = e.Tool + " as " + e.Who
+			who = e.Tool + " as " + who
 		}
 		key := [2]string{who, e.Service + " " + e.Action}
 		g := index[key]

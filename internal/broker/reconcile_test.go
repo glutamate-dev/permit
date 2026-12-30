@@ -59,6 +59,33 @@ func TestRecordedPages(t *testing.T) {
 	}
 }
 
+func TestRecordedOperations(t *testing.T) {
+	until := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	since := until.Add(-24 * time.Hour)
+	names := []string{"Quiet", "Busy", "One", "Two", "Three"}
+	run := func(fail string) ([]trail.Event, trail.Coverage) {
+		return recordedOperations("eu-central-1", names, since, until, 2, func(name, token string) ([]byte, error) {
+			switch {
+			case name == fail:
+				return nil, errors.New("no access")
+			case name == "Busy":
+				return trailPage("more", until.Add(-time.Hour), until.Add(-2*time.Hour)), nil
+			case name == "Quiet":
+				return trailPage(""), nil
+			}
+			return trailPage("", until.Add(-3*time.Hour)), nil
+		}, func(int) {})
+	}
+	events, c := run("")
+	if len(events) != 5 || c.Complete || c.Problem != "" || c.Operations != 5 || !c.Since.Equal(since) ||
+		len(c.Cuts) != 1 || c.Cuts[0].Operation != "Busy" || !c.Cuts[0].Since.Equal(until.Add(-2*time.Hour)) {
+		t.Fatal(len(events), c)
+	}
+	if events, c = run("Three"); len(events) != 0 || c.Complete || c.Problem != "no access" || !c.Since.Equal(until) {
+		t.Fatal("a partial answer looks like a quiet account", len(events), c)
+	}
+}
+
 func TestTrailLookup(t *testing.T) {
 	home := testfixture.PhysicalDir(t)
 	cli := filepath.Join(home, "fixture")
@@ -69,8 +96,9 @@ func TestTrailLookup(t *testing.T) {
 		}
 	}
 	until := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	operation := ""
 	lookup := func(ctx context.Context, token string) (string, error) {
-		data, err := awscli.Changes(ctx, home, cli, testfixture.Scope, until.Add(-time.Hour), until, token)
+		data, err := awscli.Changes(ctx, home, cli, testfixture.Scope, until.Add(-time.Hour), until, operation, token)
 		return string(data), err
 	}
 	script(`echo "$AWS_RETRY_MODE $AWS_MAX_ATTEMPTS $AWS_SDK_UA_APP_ID $*"`)
@@ -81,6 +109,11 @@ func TestTrailLookup(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	if got, err = lookup(context.Background(), "next"); err != nil || strings.TrimSpace(got) != want+" --starting-token next" {
+		t.Fatal(got, err)
+	}
+	operation = "UpdateService"
+	named := strings.Replace(want, "AttributeKey=ReadOnly,AttributeValue=false", "AttributeKey=EventName,AttributeValue=UpdateService", 1)
+	if got, err = lookup(context.Background(), ""); err != nil || strings.TrimSpace(got) != named {
 		t.Fatal(got, err)
 	}
 	for code, part := range map[string]string{

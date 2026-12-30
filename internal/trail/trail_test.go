@@ -168,6 +168,10 @@ func TestReconcile(t *testing.T) {
 		update("elsewhere", "queue", " app/permit", ago(2*time.Hour)),
 		refused,
 		fake{id: "login", source: "signin.amazonaws.com", name: "ConsoleLogin", agent: "Mozilla/5.0"},
+		fake{id: "token", source: "sso.amazonaws.com", name: "CreateToken", identity: `{"type":"Unknown","principalId":"x"}`},
+		fake{id: "assignment", source: "sso.amazonaws.com", name: "CreateAccountAssignment", at: ago(23 * time.Hour)},
+		fake{id: "signup", source: "cognito-idp.amazonaws.com", name: "SignUp", agent: "Mozilla/5.0", identity: `{"type":"Unknown","principalId":"Anonymous"}`},
+		fake{id: "list", source: "appflow.amazonaws.com", name: "ListConnectors"},
 	)
 	events = append(events, events[1]) // pages can overlap
 	complete := []Coverage{{Region: "eu-central-1", Since: ago(24 * time.Hour), Complete: true}}
@@ -196,7 +200,7 @@ func TestReconcile(t *testing.T) {
 	}
 	for _, check := range []struct{ got, want []string }{
 		{planned, []string{"api=own", "worker=older"}},
-		{ids(r.Unplanned), []string{"elsewhere", "person"}},
+		{ids(r.Unplanned), []string{"elsewhere", "person", "assignment"}},
 		{ids(r.Failed), []string{"refused"}},
 		{names(r.Missing), []string{"lost"}},
 		{names(r.Unsettled), []string{"silent"}},
@@ -206,12 +210,12 @@ func TestReconcile(t *testing.T) {
 			t.Errorf("got %v, want %v", check.got, check.want)
 		}
 	}
-	if r.SignIns != 1 {
-		t.Error(r.SignIns)
+	if r.SignIns != 2 || r.AppUsers != 1 || r.Reads != 1 {
+		t.Error(r.SignIns, r.AppUsers, r.Reads)
 	}
 	text := r.Text()
-	for _, part := range []string{"eu-central-1 · complete", "outside OpenTofu and Permit · 1", "not in this Mac's history · 1",
-		"ecs UpdateService · Admin/sam", "Planned in Permit · 2", "likely match", "MISSING from CloudTrail although AWS accepted them · 1", "1 failed attempts · 1 sign-ins"} {
+	for _, part := range []string{"eu-central-1 · complete", "outside OpenTofu and Permit · 2", "not in this Mac's history · 1",
+		"ecs UpdateService · Admin/sam", "Planned in Permit · 2", "likely match", "MISSING from CloudTrail although AWS accepted them · 1", "1 failed attempts · 2 sign-ins and role sessions · 1 logins of app users · 1 reads"} {
 		if !strings.Contains(text, part) {
 			t.Errorf("%q not in\n%s", part, text)
 		}
@@ -220,6 +224,7 @@ func TestReconcile(t *testing.T) {
 	// A gap in the evidence must never turn into a claim about a write.
 	for name, region := range map[string]Coverage{
 		"cut short":  {Region: "eu-central-1", Since: ago(time.Hour), Problem: "stopped"},
+		"cut":        {Region: "eu-central-1", Since: ago(24 * time.Hour), Cuts: []Cut{{"UpdateService", ago(time.Hour)}}},
 		"unreadable": {Region: "eu-central-1", Since: ago(24 * time.Hour), Complete: true, Unreadable: 1},
 		"absent":     {Region: "us-east-1", Since: ago(24 * time.Hour), Complete: true},
 	} {
@@ -227,6 +232,10 @@ func TestReconcile(t *testing.T) {
 		if r := Reconcile(base, nil, writes); len(r.Missing)+len(r.Unsettled) != 0 || len(r.Unchecked) != len(writes) {
 			t.Error(name, r.Missing, r.Unsettled)
 		}
+	}
+	base.Regions = []Coverage{{Region: "eu-central-1", Since: ago(24 * time.Hour), Operations: 9, Cuts: []Cut{{"PutRule", ago(time.Hour)}}}}
+	if r := Reconcile(base, nil, writes); len(r.Missing) != 3 || !strings.Contains(r.Text(), "only 9 selected operations · INCOMPLETE, too many events for PutRule before 30 Dec 11:00") {
+		t.Error(r.Missing, r.Text())
 	}
 	base.Regions = []Coverage{{Region: "eu-central-1", Since: now, Problem: "no access"}, {Region: "us-east-1", Since: ago(time.Hour), Problem: "stopped", Unreadable: 2}}
 	base.History, base.UnreadableHistory = ago(time.Hour), 1
@@ -246,13 +255,29 @@ func TestTextGroups(t *testing.T) {
 				resources: []string{fmt.Sprintf("arn:aws:rds:eu-central-1:000000000000:db:db-%d", len(list))}})
 		}
 	}
+	for i := range 3 { // one row for a pipeline, whatever the job number
+		list = append(list, fake{name: "Deploy", agent: fmt.Sprintf(cliAgent, "", ""), identity: fmt.Sprintf(role, fmt.Sprintf("ci-1941154497%d", i))})
+	}
 	text := Reconcile(Report{Account: "0000", Until: now}, parse(t, list...), nil).Text()
-	for _, part := range []string{"15 × rds Change14 · Claude Code as Admin/sam", " +13", "and 3 more kinds of change"} {
+	for _, part := range []string{"15 × rds Change14 · Claude Code as Admin/sam", " +13", "and 3 more kinds of change", "3 × rds Deploy · Admin/ci-*"} {
 		if !strings.Contains(text, part) {
 			t.Errorf("%q not in\n%s", part, text)
 		}
 	}
 	if strings.Contains(text, "Change02") || strings.Contains(text, "000000000000") {
 		t.Error(text)
+	}
+}
+
+func TestOperations(t *testing.T) {
+	seen := map[string]bool{}
+	for _, name := range Operations {
+		if !namePattern.MatchString(name) || readName.MatchString(name) || seen[name] {
+			t.Error(name)
+		}
+		seen[name] = true
+	}
+	if !seen["UpdateService"] {
+		t.Error("Permit's own writes are not covered")
 	}
 }
