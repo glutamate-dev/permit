@@ -167,7 +167,6 @@ func (w *Workspace) release(settings string, ended <-chan struct{}) error {
 		// Opening succeeds only when OpenTofu waits at the other end.
 		var err error
 		if in, err = unix.Open(settings, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0); err == nil {
-			defer unix.Close(in)
 			break
 		}
 		if !errors.Is(err, unix.ENXIO) {
@@ -177,6 +176,29 @@ func (w *Workspace) release(settings string, ended <-chan struct{}) error {
 			return err
 		}
 	}
+	if err := w.pass(settings, in, wait); err != nil {
+		return err
+	}
+	// macOS sometimes does not wake a reader at the end of a pipe, and OpenTofu
+	// would wait forever. Ending it again wakes it. Without a reader, opening
+	// the pipe fails and the work is done.
+	for {
+		again, err := unix.Open(settings, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.ENXIO) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		unix.Close(again)
+		if wait() != nil {
+			return nil // it has read everything and finished already
+		}
+	}
+}
+
+// pass writes the settings and returns when OpenTofu has read them.
+func (w *Workspace) pass(settings string, in int, wait func() error) error {
+	defer unix.Close(in)
 	// OpenTofu opens the file once to see that it exists and again to read it.
 	// Holding both ends keeps the text in the pipe until the second time.
 	out, err := unix.Open(settings, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
