@@ -186,6 +186,14 @@ func TestNativeAWSProvider(t *testing.T) {
 	if !aws.groups["demo-000000000000"] {
 		t.Error("nothing was created", aws.calls)
 	}
+	// The provider rewrites empty values on its next look. That is no change.
+	data, err := w.Plan(context.Background(), fake, false)
+	if err != nil {
+		t.Fatal(err, failure(err))
+	}
+	if again, err := tofu.Parse(data); err != nil || !again.Empty() || len(again.Drift) != 0 {
+		t.Error("an untouched resource looks changed", again.Text(), err)
+	}
 	for _, agent := range aws.agents {
 		if !strings.Contains(agent, "permit") {
 			t.Error("CloudTrail could not tell this request from others", agent)

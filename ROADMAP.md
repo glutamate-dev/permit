@@ -56,7 +56,8 @@ unmasked secret and no needless refusal.
 Done: `permit plan` and `permit apply` in an ordinary shell. OpenTofu runs on a
 private copy in a sandbox that reaches only AWS. Tests cover external programs,
 `local-exec`, reading other files, changed providers and backends, a hostile
-provider, stale plans and a partial apply, with a stand-in for AWS.
+provider, stale plans and a partial apply, with a stand-in for AWS. A first live
+run created and deleted one log group.
 
 - Offer `permit plan` inside sessions. A plan takes longer than one request of
   the file exchange allows, so it needs a queue.
@@ -64,7 +65,6 @@ provider, stale plans and a partial apply, with a stand-in for AWS.
 - Name targets in `.permit.json` and require committed files for protected ones.
 - Connect the plan ID in CloudTrail's user agent with `permit reconcile`.
 - Handle `profile` in provider blocks, which many configurations set.
-- Make a first live run on disposable resources, with the operator's consent.
 - Point from an `aws` command to the `.tf` file that manages the resource.
 
 ## 5 and 6
@@ -75,6 +75,6 @@ provider, stale plans and a partial apply, with a stand-in for AWS.
 
 ## Known gaps
 
-- Live AWS writes, production IAM and a hosted agent conversation are
-  unverified. Tests use synthetic data and loopback servers.
+- Live ECS changes, production IAM and a hosted agent conversation are
+  unverified. OpenTofu wrote to AWS once, for one log group. Tests use synthetic data and loopback servers.
 - Do not run live AWS tests as part of routine offline development.

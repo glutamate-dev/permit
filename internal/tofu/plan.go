@@ -150,13 +150,65 @@ func Parse(data []byte) (Plan, error) {
 		}
 	}
 	for _, r := range raw.ResourceDrift {
-		p.Drift = append(p.Drift, clean(r.Address))
+		if drifted(r.Change) {
+			p.Drift = append(p.Drift, clean(r.Address))
+		}
 	}
 	var err error
 	if p.exact, err = json.Marshal(exact); err != nil {
 		return Plan{}, errPlan
 	}
 	return p, nil
+}
+
+// drifted leaves out what only a provider rewrote. After creating a resource
+// it often turns a missing list of tags into an empty one, and nobody should
+// have to look for the person behind that.
+func drifted(v values) bool {
+	before, wasThere := v.Before.(map[string]any)
+	after, isThere := v.After.(map[string]any)
+	if !wasThere || !isThere {
+		return true
+	}
+	// An empty text counts as missing for an attribute only. As the value of a
+	// tag it is a real difference.
+	attributes := func(m map[string]any) map[string]any {
+		out := map[string]any{}
+		for k, item := range m {
+			if item = filled(item); item != nil && item != "" {
+				out[k] = item
+			}
+		}
+		return out
+	}
+	return !reflect.DeepEqual(attributes(before), attributes(after))
+}
+
+// filled drops missing and empty entries of nested objects.
+func filled(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, item := range v {
+			if item = filled(item); item != nil {
+				out[k] = item
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+		return nil
+	case []any:
+		if len(v) == 0 {
+			return nil
+		}
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = filled(item)
+		}
+		return out
+	}
+	return value
 }
 
 func sortedKeys[V any](m map[string]V) []string {

@@ -148,6 +148,31 @@ func TestNamesHoldNoKeys(t *testing.T) {
 	}
 }
 
+func TestOnlyRealDrift(t *testing.T) {
+	for name, test := range map[string]struct {
+		before, after string
+		want          bool
+	}{
+		"tags appear empty":      {`{"name":"x","tags":null}`, `{"name":"x","tags":{}}`, false},
+		"empty text and list":    {`{"key":null,"l":null}`, `{"key":"","l":[]}`, false},
+		"nested empty":           {`{"block":[{"a":1,"b":null}]}`, `{"block":[{"a":1,"b":{}}]}`, false},
+		"value":                  {`{"days":1}`, `{"days":2}`, true},
+		"text removed":           {`{"key":"x"}`, `{"key":""}`, true},
+		"tag added":              {`{"tags":{}}`, `{"tags":{"a":"b"}}`, true},
+		"tag with empty value":   {`{"tags":null}`, `{"tags":{"a":""}}`, true},
+		"last tag removed":       {`{"tags":{"a":"b"}}`, `{"tags":{}}`, true},
+		"switched on":            {`{"public":null}`, `{"public":true}`, true},
+		"list entry":             {`{"cidr":["a"]}`, `{"cidr":["a","b"]}`, true},
+		"empty list entry":       {`{"l":[]}`, `{"l":[{}]}`, true},
+		"deleted in the console": {`{"name":"x"}`, `null`, true},
+	} {
+		text := strings.TrimSuffix(plan(), "}") + `,"resource_drift":[` + resource("a.b", `{"actions":["update"],"before":`+test.before+`,"after":`+test.after+`}`) + `]}`
+		if got := len(parse(t, text).Drift) == 1; got != test.want {
+			t.Error(name, got)
+		}
+	}
+}
+
 func TestMovesImportsAndDrift(t *testing.T) {
 	text := strings.TrimSuffix(plan(
 		`{"address":"a.new","previous_address":"a.old","mode":"managed","change":{"actions":["no-op"]}}`,

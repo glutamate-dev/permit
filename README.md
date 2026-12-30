@@ -808,7 +808,8 @@ recognized secrets masked.
 - `profile` in a provider block fails, because the sandbox hides `~/.aws`.
 - Copies of plans wait in Permit's private directory for up to a day. They hold
   your configuration, not the raw plan.
-- Tested with a local stand-in for AWS, not yet with a real account.
+- One log group was created and deleted in a real account. Everything else,
+  including state in S3, was tested with a local stand-in for AWS.
 
 ## Approved ECS changes
 
